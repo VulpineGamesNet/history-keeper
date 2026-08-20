@@ -155,6 +155,8 @@ public class LogWriter {
                 try { c.setAutoCommit(true); } catch (SQLException ignored) { }
             }
         } catch (SQLException e) {
+            // the whole batch is lost; make that visible in /hk status instead of silent
+            dropped.addAndGet(batch.size());
             HistoryKeeper.LOGGER.error("[HistoryKeeper] failed to flush {} rows", batch.size(), e);
         } finally {
             if (c != null) db.release(c);

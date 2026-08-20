@@ -119,28 +119,50 @@ public class BackupService {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         int baseX = chunk.getPos().getMinBlockX();
         int baseZ = chunk.getPos().getMinBlockZ();
-        for (int x = 0; x < 16; x++) {
+        // Palette form: one entry per distinct state plus a flat index array. A chunk with
+        // ~98k blocks used to produce ~98k CompoundTags; now it is a handful of tags and
+        // one int array, which is both far faster and far smaller in the database.
+        java.util.LinkedHashMap<BlockState, Integer> palette = new java.util.LinkedHashMap<>();
+        java.util.List<Integer> indices = new java.util.ArrayList<>();
+        // Index 0 is always air so empty space costs one int and compresses away.
+        palette.put(net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), 0);
+
+        for (int y = minY; y < maxY; y++) {
             for (int z = 0; z < 16; z++) {
-                for (int y = minY; y < maxY; y++) {
+                for (int x = 0; x < 16; x++) {
                     pos.set(baseX + x, y, baseZ + z);
                     BlockState state = chunk.getBlockState(pos);
+                    Integer id = palette.get(state);
+                    if (id == null) {
+                        id = palette.size();
+                        palette.put(state, id);
+                    }
+                    indices.add(id);
                     if (state.isAir()) continue;
-                    CompoundTag b = new CompoundTag();
-                    b.putInt("x", x);
-                    b.putInt("y", y);
-                    b.putInt("z", z);
-                    b.put("s", net.minecraft.nbt.NbtUtils.writeBlockState(state));
                     var be = chunk.getBlockEntity(pos);
                     if (be != null) {
-                        try { b.put("be", be.saveWithoutMetadata(level.registryAccess())); }
-                        catch (Exception ignored) { }
+                        CompoundTag b = new CompoundTag();
+                        b.putInt("x", x);
+                        b.putInt("y", y);
+                        b.putInt("z", z);
+                        try {
+                            b.put("be", be.saveWithoutMetadata(level.registryAccess()));
+                            blocks.add(b);
+                        } catch (Exception ignored) { }
                     }
-                    blocks.add(b);
                 }
             }
         }
-        root.put("Blocks", blocks);
+        ListTag paletteTag = new ListTag();
+        for (BlockState state : palette.keySet()) paletteTag.add(net.minecraft.nbt.NbtUtils.writeBlockState(state));
+        int[] flat = new int[indices.size()];
+        for (int i = 0; i < flat.length; i++) flat[i] = indices.get(i);
+
+        root.put("Palette", paletteTag);
+        root.putIntArray("Data", flat);
+        root.put("BlockEntities", blocks);
         root.putInt("MinY", minY);
+        root.putInt("MaxY", maxY);
         return root;
     }
 
@@ -149,15 +171,34 @@ public class BackupService {
         int days = Config.get().purgeDays;
         if (days <= 0 || !HistoryKeeper.active()) return;
         long cutoff = System.currentTimeMillis() - days * 86_400_000L;
-        db.withQuiet(c -> {
-            for (String table : new String[]{"actions", "blocks", "container_tx", "chunk_backups", "rollbacks"}) {
-                try (PreparedStatement ps = c.prepareStatement("DELETE FROM " + db.t(table) + " WHERE ts<?")) {
-                    ps.setLong(1, cutoff);
-                    ps.executeUpdate();
+        // A single unbounded DELETE against a multi-GB table holds a write lock for
+        // minutes and stalls every logger thread. Delete in small slices instead,
+        // yielding between them so normal writes keep flowing.
+        final int slice = 10_000;
+        long totalDeleted = 0;
+        for (String table : new String[]{"actions", "blocks", "container_tx", "chunk_backups", "rollbacks"}) {
+            String sql = db.isMysql()
+                    ? "DELETE FROM " + db.t(table) + " WHERE ts<? LIMIT " + slice
+                    : "DELETE FROM " + db.t(table) + " WHERE id IN (SELECT id FROM " + db.t(table) +
+                      " WHERE ts<? LIMIT " + slice + ")";
+            while (HistoryKeeper.active()) {
+                Integer deleted = db.withQuiet(c -> {
+                    try (PreparedStatement ps = c.prepareStatement(sql)) {
+                        ps.setLong(1, cutoff);
+                        return ps.executeUpdate();
+                    }
+                }, 0);
+                totalDeleted += deleted == null ? 0 : deleted;
+                if (deleted == null || deleted < slice) break;
+                try { Thread.sleep(50); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
                 }
             }
-            return null;
-        }, null);
+        }
+        if (totalDeleted > 0) {
+            HistoryKeeper.LOGGER.info("[HistoryKeeper] purged {} record(s) older than {} day(s)", totalDeleted, days);
+        }
     }
 
     public void shutdown() {

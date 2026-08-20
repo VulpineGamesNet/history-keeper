@@ -26,6 +26,8 @@ public class HistoryKeeper {
     private static BackupService backups;
     private static MinecraftServer server;
     private static volatile boolean paused = false;
+    /** Set when the database could not start. Unlike `paused`, an admin cannot clear it. */
+    private static volatile boolean failed = false;
 
     public HistoryKeeper(IEventBus modBus) {
         NeoForge.EVENT_BUS.register(this);
@@ -45,13 +47,18 @@ public class HistoryKeeper {
             LOGGER.info("[HistoryKeeper] SQL backend ready ({})", Config.get().storageType);
         } catch (Exception e) {
             LOGGER.error("[HistoryKeeper] Failed to initialise database, mod disabled", e);
-            paused = true;
+            failed = true;
+            database = null;
+            writer = null;
+            backups = null;
         }
     }
 
     @net.neoforged.bus.api.SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
-        if (backups != null) backups.onServerStarted(event.getServer());
+        if (backups == null) return;
+        backups.onServerStarted(event.getServer());
+        com.vulpine.historykeeper.log.PlayerIndex.warmCache();
         LogWriter.log("server_events", "SERVER", "start", null);
     }
 
@@ -75,5 +82,9 @@ public class HistoryKeeper {
     public static MinecraftServer server() { return server; }
     public static boolean isPaused() { return paused; }
     public static void setPaused(boolean v) { paused = v; }
-    public static boolean active() { return database != null && writer != null && !paused; }
+    public static boolean isFailed() { return failed; }
+    /** True when logging should happen right now. */
+    public static boolean active() { return database != null && writer != null && !paused && !failed; }
+    /** True when the database is usable for reads such as the inspector. */
+    public static boolean available() { return database != null; }
 }

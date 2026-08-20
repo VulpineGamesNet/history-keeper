@@ -12,6 +12,34 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Keeps the uuid <-> name table current and resolves offline players. */
 public final class PlayerIndex {
     private static final ConcurrentHashMap<String, UUID> NAME_CACHE = new ConcurrentHashMap<>();
+    /** Display-cased names, for command suggestions. */
+    private static final java.util.Set<String> KNOWN_NAMES = ConcurrentHashMap.newKeySet();
+
+    /** Names seen before, for tab completion. Never touches the database. */
+    public static java.util.Collection<String> knownNames() {
+        return KNOWN_NAMES;
+    }
+
+    /** Loads known player names into memory once at startup, off the server thread. */
+    public static void warmCache() {
+        Database db = HistoryKeeper.db();
+        if (db == null) return;
+        CompletableRunner.run(() -> db.withQuiet(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT uuid,name FROM " + db.t("players") + " ORDER BY last_seen DESC LIMIT 2000")) {
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        try {
+                            String n = rs.getString(2);
+                            NAME_CACHE.put(n.toLowerCase(java.util.Locale.ROOT), UUID.fromString(rs.getString(1)));
+                            KNOWN_NAMES.add(n);
+                        } catch (IllegalArgumentException ignored) { }
+                    }
+                }
+            }
+            return null;
+        }, null));
+    }
 
     public static void touch(ServerPlayer sp) {
         Database db = HistoryKeeper.db();
@@ -19,6 +47,7 @@ public final class PlayerIndex {
         String uuid = sp.getUUID().toString();
         String name = sp.getGameProfile().getName();
         NAME_CACHE.put(name.toLowerCase(java.util.Locale.ROOT), sp.getUUID());
+        KNOWN_NAMES.add(name);
         long now = System.currentTimeMillis();
         CompletableRunner.run(() -> db.withQuiet(c -> {
             String sql = db.isMysql()
@@ -52,8 +81,8 @@ public final class PlayerIndex {
         if (db != null) {
             UUID found = db.withQuiet(c -> {
                 try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT uuid FROM " + db.t("players") + " WHERE LOWER(name)=? ORDER BY last_seen DESC LIMIT 1")) {
-                    ps.setString(1, name.toLowerCase(java.util.Locale.ROOT));
+                        "SELECT uuid FROM " + db.t("players") + " WHERE name=? ORDER BY last_seen DESC LIMIT 1")) {
+                    ps.setString(1, name);
                     try (var rs = ps.executeQuery()) {
                         if (rs.next()) return UUID.fromString(rs.getString(1));
                     }

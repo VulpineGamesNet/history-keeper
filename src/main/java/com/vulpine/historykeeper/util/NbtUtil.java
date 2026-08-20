@@ -15,10 +15,10 @@ public final class NbtUtil {
 
     public static byte[] toBytes(CompoundTag tag) {
         if (tag == null) return null;
-        try (ByteArrayOutputStream bos = new ByteArrayOutputStream();
-             GZIPOutputStream gz = new GZIPOutputStream(bos)) {
-            NbtIo.writeCompressed(tag, gz);
-            gz.finish();
+        // NbtIo.writeCompressed already gzips; wrapping it in another GZIPOutputStream
+        // would compress twice for no gain.
+        try (ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            NbtIo.writeCompressed(tag, bos);
             return bos.toByteArray();
         } catch (IOException e) {
             return null;
@@ -27,9 +27,8 @@ public final class NbtUtil {
 
     public static CompoundTag fromBytes(byte[] data) {
         if (data == null || data.length == 0) return null;
-        try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
-             GZIPInputStream gz = new GZIPInputStream(bis)) {
-            return NbtIo.readCompressed(gz, NbtAccounter.unlimitedHeap());
+        try (ByteArrayInputStream bis = new ByteArrayInputStream(data)) {
+            return NbtIo.readCompressed(bis, NbtAccounter.unlimitedHeap());
         } catch (IOException e) {
             return null;
         }

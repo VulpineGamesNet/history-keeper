@@ -12,7 +12,9 @@ public final class Schema {
         boolean my = db.isMysql();
         String pk = my ? "BIGINT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT";
         String text = my ? "TEXT" : "TEXT";
-        String str = my ? "VARCHAR(191)" : "TEXT";
+        // MySQL's default collation is already case-insensitive; SQLite needs COLLATE NOCASE
+        // so that `actor = ?` stays index-backed instead of needing LOWER(actor).
+        String str = my ? "VARCHAR(191)" : "TEXT COLLATE NOCASE";
         String blob = my ? "LONGBLOB" : "BLOB";
         String engine = my ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : "";
 
@@ -112,6 +114,11 @@ public final class Schema {
             "CREATE INDEX IF NOT EXISTS idx_blk_pos ON " + db.t("blocks") + " (dimension, x, y, z, ts)",
             "CREATE INDEX IF NOT EXISTS idx_blk_chunk ON " + db.t("blocks") + " (dimension, chunk_x, chunk_z, ts)",
             "CREATE INDEX IF NOT EXISTS idx_blk_actor ON " + db.t("blocks") + " (actor, ts)",
+            // purge deletes by age, so every purged table needs a ts index
+            "CREATE INDEX IF NOT EXISTS idx_blk_ts ON " + db.t("blocks") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_ctx_ts ON " + db.t("container_tx") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_chk_ts ON " + db.t("chunk_backups") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_rb_ts ON " + db.t("rollbacks") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_ctx_pos ON " + db.t("container_tx") + " (dimension, x, y, z, ts)",
             "CREATE INDEX IF NOT EXISTS idx_ctx_actor ON " + db.t("container_tx") + " (actor, ts)",
             "CREATE INDEX IF NOT EXISTS idx_inv_player ON " + db.t("inv_backups") + " (player_uuid, kind, ts)",

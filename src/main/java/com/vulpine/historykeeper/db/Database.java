@@ -23,6 +23,7 @@ public class Database implements AutoCloseable {
     private final List<Connection> all = new ArrayList<>();
     private final boolean mysql;
     private String url;
+    private java.sql.Driver driver;
     private volatile boolean closed = false;
 
     public Database(Config config, MinecraftServer server) {
@@ -39,10 +40,10 @@ public class Database implements AutoCloseable {
         if (mysql) {
             String scheme = "mysql";
             try {
-                Class.forName("com.mysql.cj.jdbc.Driver");
+                driver = newDriver("com.mysql.cj.jdbc.Driver");
             } catch (ClassNotFoundException e) {
                 try {
-                    Class.forName("org.mariadb.jdbc.Driver");
+                    driver = newDriver("org.mariadb.jdbc.Driver");
                     scheme = "mariadb";
                 } catch (ClassNotFoundException e2) {
                     throw new IllegalStateException("storage_type=mysql requires a MySQL or MariaDB JDBC driver " +
@@ -53,7 +54,7 @@ public class Database implements AutoCloseable {
                     + "?useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true"
                     + "&characterEncoding=utf8&serverTimezone=UTC";
         } else {
-            Class.forName("org.sqlite.JDBC");
+            driver = newDriver("org.sqlite.JDBC");
             Path dir = server.getServerDirectory().resolve("historykeeper");
             Files.createDirectories(dir);
             url = "jdbc:sqlite:" + dir.resolve("history.db").toAbsolutePath();
@@ -68,9 +69,17 @@ public class Database implements AutoCloseable {
     }
 
     private Connection open() throws SQLException {
-        Connection c = mysql
-                ? DriverManager.getConnection(url, config.user, config.password)
-                : DriverManager.getConnection(url);
+        if (driver == null) throw new SQLException("Database not initialised");
+        // Connect through the Driver instance rather than DriverManager: under
+        // ModLauncher the driver is loaded by a different classloader than the
+        // caller, and DriverManager refuses to hand it out ("No suitable driver").
+        java.util.Properties props = new java.util.Properties();
+        if (mysql) {
+            props.setProperty("user", config.user);
+            if (config.password != null) props.setProperty("password", config.password);
+        }
+        Connection c = driver.connect(url, props);
+        if (c == null) throw new SQLException("JDBC driver rejected the url: " + url);
         c.setAutoCommit(true);
         if (!mysql) {
             try (Statement s = c.createStatement()) {
@@ -78,9 +87,26 @@ public class Database implements AutoCloseable {
                 s.execute("PRAGMA synchronous=NORMAL");
                 s.execute("PRAGMA busy_timeout=15000");
                 s.execute("PRAGMA foreign_keys=ON");
+                // Tuning for multi-GB databases: bigger pages and cache mean fewer
+                // reads per index lookup, and a WAL cap stops it growing without bound.
+                s.execute("PRAGMA cache_size=-65536");           // 64 MB page cache
+                s.execute("PRAGMA mmap_size=268435456");         // 256 MB memory map
+                s.execute("PRAGMA temp_store=MEMORY");
+                s.execute("PRAGMA wal_autocheckpoint=4000");     // ~16 MB WAL
             }
         }
         return c;
+    }
+
+    private static java.sql.Driver newDriver(String className) throws ClassNotFoundException {
+        try {
+            Class<?> cls = Class.forName(className, true, Database.class.getClassLoader());
+            return (java.sql.Driver) cls.getDeclaredConstructor().newInstance();
+        } catch (ClassNotFoundException e) {
+            throw e;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not instantiate JDBC driver " + className, e);
+        }
     }
 
     /** Borrow a connection; must be returned via {@link #release(Connection)}. */

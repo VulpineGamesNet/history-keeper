@@ -80,7 +80,18 @@ public class EventListeners {
         Entity src = event.getExplosion().getDirectSourceEntity();
         String actor = src instanceof Player p ? name(p) : (src == null ? "EXPLOSION" : src.getType().toShortString());
         String dim = BlockUtil.dimKey(level);
-        for (BlockPos pos : event.getAffectedBlocks()) {
+        // ATM10 has explosions that clear thousands of blocks at once. Logging every
+        // one would flood the writer queue, so oversized blasts are summarised instead.
+        var affected = event.getAffectedBlocks();
+        int limit = Config.get().explosionBlockLimit;
+        if (limit >= 0 && affected.size() > limit) {
+            BlockPos at = affected.isEmpty() ? BlockPos.ZERO : affected.get(0);
+            LogWriter.log("explosions", actor, src instanceof Player p ? uuid(p) : null, dim,
+                    at.getX(), at.getY(), at.getZ(), null,
+                    "destroyed " + affected.size() + " blocks (not individually logged)");
+            return;
+        }
+        for (BlockPos pos : affected) {
             BlockState state = level.getBlockState(pos);
             if (state.isAir()) continue;
             LogWriter.logBlock(actor, src instanceof Player p ? uuid(p) : null, dim,
@@ -190,6 +201,7 @@ public class EventListeners {
                     sp.getBlockX(), sp.getBlockY(), sp.getBlockZ(), null, "logout");
         }
         Inspector.clear(sp.getUUID());
+        ContainerTracker.clear(sp.getUUID());
     }
 
     @SubscribeEvent

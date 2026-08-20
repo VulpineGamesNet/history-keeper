@@ -108,8 +108,8 @@ public final class Inspector {
             db.withQuiet(c -> {
                 try (PreparedStatement ps = c.prepareStatement(
                         "SELECT ts,action,dimension,x,y,z,old_state,new_state FROM " + db.t("blocks") +
-                        " WHERE LOWER(actor)=? ORDER BY ts DESC LIMIT 300")) {
-                    ps.setString(1, targetName.toLowerCase(java.util.Locale.ROOT));
+                        " WHERE actor=? ORDER BY ts DESC LIMIT 300")) {
+                    ps.setString(1, targetName);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             String act = rs.getString(2);
@@ -121,8 +121,8 @@ public final class Inspector {
                 }
                 try (PreparedStatement ps = c.prepareStatement(
                         "SELECT ts,category,detail,target,x,y,z FROM " + db.t("actions") +
-                        " WHERE LOWER(actor)=? ORDER BY ts DESC LIMIT 300")) {
-                    ps.setString(1, targetName.toLowerCase(java.util.Locale.ROOT));
+                        " WHERE actor=? ORDER BY ts DESC LIMIT 300")) {
+                    ps.setString(1, targetName);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             String detail = rs.getString(3);

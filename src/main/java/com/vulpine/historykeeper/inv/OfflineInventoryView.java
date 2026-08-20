@@ -54,14 +54,21 @@ public final class OfflineInventoryView {
         SimpleContainer view = new SimpleContainer(54);
         String listKey = kind.equals("enderchest") ? "EnderItems" : "Inventory";
         ListTag list = data.getList(listKey, 10);
+        // Slots outside the 54-slot chest view (armor 100-103, offhand -106, and any
+        // modded slot ids) must be carried through untouched or they would be deleted.
+        ListTag untouched = new ListTag();
         for (int i = 0; i < list.size(); i++) {
             CompoundTag slotTag = list.getCompound(i);
             int slot = slotTag.getByte("Slot") & 255;
+            if (slot >= view.getContainerSize()) {
+                untouched.add(slotTag);
+                continue;
+            }
             ItemStack st = NbtUtil.loadStack(slotTag, lookup);
-            if (slot < view.getContainerSize()) view.setItem(slot, st);
+            view.setItem(slot, st);
         }
         openMenu(viewer, view, targetName + " - " + kind + " (offline)",
-                () -> writePlayerData(targetId, data, listKey, view, lookup));
+                () -> writePlayerData(targetId, data, listKey, view, untouched, lookup));
         return true;
     }
 
@@ -134,8 +141,23 @@ public final class OfflineInventoryView {
     }
 
     private static void writePlayerData(UUID id, CompoundTag data, String listKey,
-                                        SimpleContainer view, HolderLookup.Provider lookup) {
+                                        SimpleContainer view, ListTag untouched, HolderLookup.Provider lookup) {
         try {
+            var server = HistoryKeeper.server();
+            if (server == null) return;
+            // If they logged in while the screen was open, writing the file would be
+            // overwritten on their next save (or duplicate items). Apply live instead.
+            ServerPlayer nowOnline = server.getPlayerList().getPlayer(id);
+            if (nowOnline != null) {
+                var dst = listKey.equals("EnderItems") ? nowOnline.getEnderChestInventory() : nowOnline.getInventory();
+                for (int i = 0; i < dst.getContainerSize() && i < view.getContainerSize(); i++) {
+                    dst.setItem(i, view.getItem(i).copy());
+                }
+                dst.setChanged();
+                nowOnline.containerMenu.broadcastChanges();
+                HistoryKeeper.LOGGER.info("[HistoryKeeper] {} logged in during an offline edit; applied changes live", id);
+                return;
+            }
             ListTag out = new ListTag();
             for (int i = 0; i < view.getContainerSize(); i++) {
                 ItemStack st = view.getItem(i);
@@ -144,8 +166,8 @@ public final class OfflineInventoryView {
                 tag.putByte("Slot", (byte) i);
                 out.add(tag);
             }
+            for (int i = 0; i < untouched.size(); i++) out.add(untouched.getCompound(i));
             data.put(listKey, out);
-            var server = HistoryKeeper.server();
             java.nio.file.Path dir = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.PLAYER_DATA_DIR);
             java.nio.file.Path tmp = dir.resolve(id + ".dat.tmp");
             java.nio.file.Path target = dir.resolve(id + ".dat");

@@ -51,6 +51,7 @@ public final class HistoryKeeperCommand {
                 return 1;
             }))
             .then(Commands.literal("purge").executes(c -> {
+                if (notReady(c.getSource())) return 0;
                 CompletableRunner.run(() -> HistoryKeeper.backups().purge());
                 reply(c.getSource(), "Purging old records in the background.", ChatFormatting.GREEN);
                 return 1;
@@ -108,17 +109,20 @@ public final class HistoryKeeperCommand {
             // ---- backups ----
             .then(Commands.literal("backup")
                 .then(Commands.literal("all").executes(c -> {
+                    if (notReady(c.getSource())) return 0;
                     HistoryKeeper.backups().backupAllInventories();
                     HistoryKeeper.backups().backupActiveChunks();
                     reply(c.getSource(), "Backup of inventories and active chunks started.", ChatFormatting.GREEN);
                     return 1;
                 }))
                 .then(Commands.literal("players").executes(c -> {
+                    if (notReady(c.getSource())) return 0;
                     HistoryKeeper.backups().backupAllInventories();
                     reply(c.getSource(), "Inventory backup started.", ChatFormatting.GREEN);
                     return 1;
                 }))
                 .then(Commands.literal("chunks").executes(c -> {
+                    if (notReady(c.getSource())) return 0;
                     HistoryKeeper.backups().backupActiveChunks();
                     reply(c.getSource(), "Chunk backup started.", ChatFormatting.GREEN);
                     return 1;
@@ -173,8 +177,10 @@ public final class HistoryKeeperCommand {
         reply(src, "---- History Keeper ----", ChatFormatting.GOLD);
         reply(src, "Storage: " + Config.get().storageType + (db != null && db.isMysql() ? " (remote)" : " (local file)"),
                 ChatFormatting.GRAY);
-        reply(src, "State: " + (HistoryKeeper.isPaused() ? "PAUSED" : "running"),
-                HistoryKeeper.isPaused() ? ChatFormatting.RED : ChatFormatting.GREEN);
+        String state = HistoryKeeper.isFailed() ? "FAILED (database unavailable)"
+                : HistoryKeeper.isPaused() ? "PAUSED" : "running";
+        reply(src, "State: " + state,
+                HistoryKeeper.active() ? ChatFormatting.GREEN : ChatFormatting.RED);
         if (w != null) {
             reply(src, "Queue: " + w.queueSize() + " | written: " + w.writtenCount()
                     + " | dropped: " + w.droppedCount(), ChatFormatting.GRAY);
@@ -194,6 +200,10 @@ public final class HistoryKeeperCommand {
     }
 
     private static int setPaused(CommandSourceStack src, boolean paused) {
+        if (HistoryKeeper.isFailed()) {
+            reply(src, "History Keeper failed to start its database; check the server log.", ChatFormatting.RED);
+            return 0;
+        }
         HistoryKeeper.setPaused(paused);
         reply(src, paused ? "Logging paused." : "Logging resumed.",
                 paused ? ChatFormatting.YELLOW : ChatFormatting.GREEN);
@@ -212,14 +222,15 @@ public final class HistoryKeeperCommand {
     private static int openInv(CommandSourceStack src, String target, String kind) {
         try {
             ServerPlayer viewer = src.getPlayerOrException();
-            Optional<UUID> id = PlayerIndex.resolve(target);
-            if (id.isEmpty()) { reply(src, "Unknown player: " + target, ChatFormatting.RED); return 0; }
-            if (!OfflineInventoryView.open(viewer, id.get(), target, kind)) {
-                reply(src, "No " + kind + " data found for " + target + ".", ChatFormatting.RED);
-                return 0;
-            }
-            LogWriter.log("admin", viewer.getGameProfile().getName(), viewer.getUUID().toString(), null,
-                    0, 0, 0, target, "opened " + kind);
+            // resolve() may hit the database, which must never block the server thread
+            resolveAsync(src, target, id -> {
+                if (!OfflineInventoryView.open(viewer, id, target, kind)) {
+                    reply(src, "No " + kind + " data found for " + target + ".", ChatFormatting.RED);
+                    return;
+                }
+                LogWriter.log("admin", viewer.getGameProfile().getName(), viewer.getUUID().toString(), null,
+                        0, 0, 0, target, "opened " + kind);
+            });
             return 1;
         } catch (Exception e) {
             reply(src, "This command must be run by a player.", ChatFormatting.RED);
@@ -228,10 +239,15 @@ public final class HistoryKeeperCommand {
     }
 
     private static int listBackups(CommandSourceStack src, String target) {
-        Optional<UUID> id = PlayerIndex.resolve(target);
-        if (id.isEmpty()) { reply(src, "Unknown player: " + target, ChatFormatting.RED); return 0; }
         CompletableRunner.run(() -> {
-            List<InventoryService.BackupInfo> inv = InventoryService.list(id.get(), "inventory", 10);
+            Optional<UUID> resolved = PlayerIndex.resolve(target);
+            var srv = HistoryKeeper.server();
+            if (srv == null) return;
+            if (resolved.isEmpty()) {
+                srv.execute(() -> reply(src, "Unknown player: " + target, ChatFormatting.RED));
+                return;
+            }
+            List<InventoryService.BackupInfo> inv = InventoryService.list(resolved.get(), "inventory", 10);
             var server = HistoryKeeper.server();
             if (server == null) return;
             server.execute(() -> {
@@ -246,6 +262,22 @@ public final class HistoryKeeperCommand {
             });
         });
         return 1;
+    }
+
+    /** Resolves a player name off-thread, then runs the action back on the server thread. */
+    private static void resolveAsync(CommandSourceStack src, String target, java.util.function.Consumer<UUID> action) {
+        CompletableRunner.run(() -> {
+            Optional<UUID> id = PlayerIndex.resolve(target);
+            var server = HistoryKeeper.server();
+            if (server == null) return;
+            server.execute(() -> {
+                if (id.isEmpty()) {
+                    reply(src, "Unknown player: " + target, ChatFormatting.RED);
+                    return;
+                }
+                action.accept(id.get());
+            });
+        });
     }
 
     private static int chunkInfo(CommandSourceStack src) {
@@ -348,7 +380,19 @@ public final class HistoryKeeperCommand {
         if (server != null) {
             for (String n : server.getPlayerList().getPlayerNamesArray()) builder.suggest(n);
         }
+        // These commands mostly target offline players, so offer previously seen
+        // names from the cache too (populated asynchronously, never blocking here).
+        for (String n : PlayerIndex.knownNames()) builder.suggest(n);
         return builder.buildFuture();
+    }
+
+    /** Guards commands that need a live database; reports why when it is missing. */
+    private static boolean notReady(CommandSourceStack src) {
+        if (HistoryKeeper.backups() != null && HistoryKeeper.db() != null) return false;
+        reply(src, HistoryKeeper.isFailed()
+                ? "History Keeper failed to start its database; check the server log."
+                : "History Keeper is not ready yet.", ChatFormatting.RED);
+        return true;
     }
 
     private static void reply(CommandSourceStack src, String msg, ChatFormatting color) {

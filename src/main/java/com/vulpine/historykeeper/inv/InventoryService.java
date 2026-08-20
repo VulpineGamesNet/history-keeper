@@ -164,17 +164,21 @@ public final class InventoryService {
     public static boolean restore(ServerPlayer target, String kind, int index) {
         CompoundTag tag = load(target.getUUID(), kind, index);
         if (tag == null) return false;
-        snapshot(target, "pre_restore");
-        HolderLookup.Provider lookup = target.registryAccess();
-        Container dest = kind.equals("enderchest") ? target.getEnderChestInventory() : target.getInventory();
-        dest.clearContent();
         ListTag items = tag.getList("Items", 10);
+        HolderLookup.Provider lookup = target.registryAccess();
+        // Decode everything BEFORE touching the live inventory, so a corrupt or
+        // unreadable snapshot can never leave the player with an emptied inventory.
+        java.util.Map<Integer, ItemStack> decoded = new java.util.HashMap<>();
         for (int i = 0; i < items.size(); i++) {
             CompoundTag slot = items.getCompound(i);
-            int index2 = slot.getInt("HKSlot");
-            ItemStack st = NbtUtil.loadStack(slot, lookup);
-            if (index2 >= 0 && index2 < dest.getContainerSize()) dest.setItem(index2, st);
+            decoded.put(slot.getInt("HKSlot"), NbtUtil.loadStack(slot, lookup));
         }
+        snapshot(target, "pre_restore");
+        Container dest = kind.equals("enderchest") ? target.getEnderChestInventory() : target.getInventory();
+        dest.clearContent();
+        decoded.forEach((slot, st) -> {
+            if (slot >= 0 && slot < dest.getContainerSize()) dest.setItem(slot, st);
+        });
         dest.setChanged();
         if (dest instanceof Inventory) target.containerMenu.broadcastChanges();
         return true;

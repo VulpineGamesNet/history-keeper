@@ -24,6 +24,8 @@ public final class Config {
     public int batchSize = 512;
     public int flushIntervalMs = 1000;
     public int queueWarnSize = 200_000;
+    /** Explosions destroying more than this many blocks are logged as one summary row. -1 = no cap. */
+    public int explosionBlockLimit = 256;
 
     public int purgeDays = 30;                    // 0 = never purge
     public int inventoryBackupMinutes = 10;       // 0 = disabled
@@ -50,7 +52,8 @@ public final class Config {
     /** Commands containing any of these (case-insensitive) are never stored. */
     public List<String> commandBlacklist = new ArrayList<>(List.of("login", "register", "password", "changepassword"));
 
-    private static Config INSTANCE = new Config();
+    // volatile: writer/backup threads read this while /hk reload swaps it out.
+    private static volatile Config INSTANCE = new Config();
     private static Path path;
 
     public static Config get() { return INSTANCE; }
@@ -91,8 +94,10 @@ public final class Config {
             c.tablePrefix = kv.getOrDefault("table_prefix", c.tablePrefix);
             c.poolSize = intOf(kv, "pool_size", c.poolSize);
             c.writerThreads = Math.max(1, intOf(kv, "writer_threads", c.writerThreads));
-            c.batchSize = intOf(kv, "batch_size", c.batchSize);
-            c.flushIntervalMs = intOf(kv, "flush_interval_ms", c.flushIntervalMs);
+            c.batchSize = clamp(intOf(kv, "batch_size", c.batchSize), 16, 10_000);
+            c.flushIntervalMs = clamp(intOf(kv, "flush_interval_ms", c.flushIntervalMs), 50, 60_000);
+            c.queueWarnSize = clamp(intOf(kv, "queue_limit", c.queueWarnSize), 1_000, 5_000_000);
+            c.explosionBlockLimit = intOf(kv, "explosion_block_limit", c.explosionBlockLimit);
             c.purgeDays = intOf(kv, "purge_days", c.purgeDays);
             c.inventoryBackupMinutes = intOf(kv, "inventory_backup_minutes", c.inventoryBackupMinutes);
             c.chunkBackupMinutes = intOf(kv, "chunk_backup_minutes", c.chunkBackupMinutes);
@@ -152,6 +157,10 @@ public final class Config {
         return kv.containsKey(k) ? Boolean.parseBoolean(kv.get(k).trim()) : def;
     }
 
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
     private static String defaultFile() {
         return """
             # HistoryKeeper configuration
@@ -170,6 +179,10 @@ public final class Config {
             writer_threads = 2
             batch_size = 512
             flush_interval_ms = 1000
+            # rows may queue up before new ones are dropped to protect memory
+            queue_limit = 200000
+            # explosions bigger than this are logged as a single summary row, -1 to log every block
+            explosion_block_limit = 256
 
             [retention]
             # delete rows older than this many days, 0 disables purging
