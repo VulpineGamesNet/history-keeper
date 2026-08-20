@@ -90,3 +90,26 @@ Editing an offline player's inventory writes their `.dat` file directly and keep
 ## License
 
 MIT
+
+## Scaling to 20GB+
+
+The mod is designed for databases that grow into tens of gigabytes.
+
+- **Sargable lookups.** Text columns use `COLLATE NOCASE` (SQLite) or MySQL's default
+  case-insensitive collation, so `actor = ?` uses an index instead of a full scan.
+  `EXPLAIN QUERY PLAN` confirms `SEARCH ... USING INDEX idx_blk_actor` where a
+  `LOWER(actor)` predicate would degrade to `SCAN`.
+- **Chunked purge.** Retention deletes in 10k-row slices with a `ts` index on every
+  purged table, so it never holds a multi-minute write lock. Note SQLite does not
+  return freed pages to the OS without a manual `VACUUM`.
+- **Bounded rollbacks.** A rollback is capped at 200k changes and applied 2k blocks
+  per tick, so the server keeps ticking instead of hitting the watchdog.
+- **Palette chunk snapshots.** Chunks store a block-state palette plus an index array
+  rather than one NBT tag per block, which is dramatically smaller and faster.
+- **Explosion summaries.** Blasts above `explosion_block_limit` (default 256) are
+  logged as one summary row instead of thousands of individual rows.
+- **Backpressure.** Rows queue up to `queue_limit`, after which new ones are dropped
+  and counted, visible as `dropped` in `/hk status`.
+- **SQLite tuning.** WAL with a 16MB autocheckpoint, a 64MB page cache, and a 256MB
+  memory map. Past roughly 20GB, or with many concurrent admins running lookups,
+  MySQL/MariaDB is the better choice because SQLite allows only one writer.
