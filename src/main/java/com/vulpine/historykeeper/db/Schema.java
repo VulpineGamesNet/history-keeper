@@ -1,0 +1,134 @@
+package com.vulpine.historykeeper.db;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+/** Creates all tables and indexes. Idempotent. */
+public final class Schema {
+
+    public static void create(Database db) throws SQLException {
+        boolean my = db.isMysql();
+        String pk = my ? "BIGINT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT";
+        String text = my ? "TEXT" : "TEXT";
+        String str = my ? "VARCHAR(191)" : "TEXT";
+        String blob = my ? "LONGBLOB" : "BLOB";
+        String engine = my ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : "";
+
+        List<String> ddl = List.of(
+            // players (uuid <-> name mapping)
+            "CREATE TABLE IF NOT EXISTS " + db.t("players") + " (" +
+                "uuid " + str + " NOT NULL PRIMARY KEY," +
+                "name " + str + " NOT NULL," +
+                "first_seen BIGINT NOT NULL," +
+                "last_seen BIGINT NOT NULL" +
+            ")" + engine,
+
+            // generic action log (blocks, interactions, items, chat, commands, ...)
+            "CREATE TABLE IF NOT EXISTS " + db.t("actions") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "category " + str + " NOT NULL," +
+                "actor " + str + " NOT NULL," +
+                "actor_uuid " + str + "," +
+                "dimension " + str + "," +
+                "x INT, y INT, z INT," +
+                "target " + text + "," +
+                "detail " + text + "," +
+                "rolled_back TINYINT NOT NULL DEFAULT 0" +
+            ")" + engine,
+
+            // block changes with enough state to roll back
+            "CREATE TABLE IF NOT EXISTS " + db.t("blocks") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "actor " + str + " NOT NULL," +
+                "actor_uuid " + str + "," +
+                "dimension " + str + " NOT NULL," +
+                "x INT NOT NULL, y INT NOT NULL, z INT NOT NULL," +
+                "chunk_x INT NOT NULL, chunk_z INT NOT NULL," +
+                "action " + str + " NOT NULL," +      // break | place | explode | flow
+                "old_state " + text + "," +            // serialized BlockState
+                "new_state " + text + "," +
+                "old_nbt " + blob + "," +               // block entity NBT if any
+                "rolled_back TINYINT NOT NULL DEFAULT 0" +
+            ")" + engine,
+
+            // container transactions (item taken/put)
+            "CREATE TABLE IF NOT EXISTS " + db.t("container_tx") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "actor " + str + " NOT NULL," +
+                "actor_uuid " + str + "," +
+                "dimension " + str + "," +
+                "x INT, y INT, z INT," +
+                "item " + str + " NOT NULL," +
+                "amount INT NOT NULL," +               // positive = added, negative = removed
+                "container " + str + "," +
+                "rolled_back TINYINT NOT NULL DEFAULT 0" +
+            ")" + engine,
+
+            // full inventory / enderchest snapshots
+            "CREATE TABLE IF NOT EXISTS " + db.t("inv_backups") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "player_uuid " + str + " NOT NULL," +
+                "player_name " + str + " NOT NULL," +
+                "kind " + str + " NOT NULL," +          // inventory | enderchest
+                "reason " + str + "," +                 // periodic | death | logout | manual | pre_rollback
+                "data " + blob + " NOT NULL" +           // gzipped NBT
+            ")" + engine,
+
+            // chunk snapshots
+            "CREATE TABLE IF NOT EXISTS " + db.t("chunk_backups") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "dimension " + str + " NOT NULL," +
+                "chunk_x INT NOT NULL," +
+                "chunk_z INT NOT NULL," +
+                "reason " + str + "," +
+                "data " + blob + " NOT NULL" +
+            ")" + engine,
+
+            // rollback operations, so /hk undo can revert them
+            "CREATE TABLE IF NOT EXISTS " + db.t("rollbacks") + " (" +
+                "id " + pk + "," +
+                "ts BIGINT NOT NULL," +
+                "operator " + str + " NOT NULL," +
+                "kind " + str + " NOT NULL," +          // chunk | player | area
+                "params " + text + "," +
+                "affected INT NOT NULL DEFAULT 0," +
+                "undo_data " + blob + "," +
+                "undone TINYINT NOT NULL DEFAULT 0" +
+            ")" + engine
+        );
+
+        List<String> idx = List.of(
+            "CREATE INDEX IF NOT EXISTS idx_act_ts ON " + db.t("actions") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_act_actor ON " + db.t("actions") + " (actor, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_act_cat ON " + db.t("actions") + " (category, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_act_pos ON " + db.t("actions") + " (dimension, x, y, z)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_pos ON " + db.t("blocks") + " (dimension, x, y, z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_chunk ON " + db.t("blocks") + " (dimension, chunk_x, chunk_z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_actor ON " + db.t("blocks") + " (actor, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_ctx_pos ON " + db.t("container_tx") + " (dimension, x, y, z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_ctx_actor ON " + db.t("container_tx") + " (actor, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_inv_player ON " + db.t("inv_backups") + " (player_uuid, kind, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_chk ON " + db.t("chunk_backups") + " (dimension, chunk_x, chunk_z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_players_name ON " + db.t("players") + " (name)"
+        );
+
+        Connection c = db.borrow();
+        try (Statement s = c.createStatement()) {
+            for (String sql : ddl) s.execute(sql);
+            for (String sql : idx) {
+                try { s.execute(sql); } catch (SQLException e) { /* MySQL < 8 lacks IF NOT EXISTS on index */ }
+            }
+        } finally {
+            db.release(c);
+        }
+    }
+
+    private Schema() { }
+}

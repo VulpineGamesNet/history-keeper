@@ -1,0 +1,156 @@
+package com.vulpine.historykeeper.db;
+
+import com.vulpine.historykeeper.Config;
+import com.vulpine.historykeeper.HistoryKeeper;
+import net.minecraft.server.MinecraftServer;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.*;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Tiny dependency-free connection pool over JDBC supporting SQLite and MySQL/MariaDB.
+ */
+public class Database implements AutoCloseable {
+    private final Config config;
+    private final MinecraftServer server;
+    private final Deque<Connection> pool = new ArrayDeque<>();
+    private final List<Connection> all = new ArrayList<>();
+    private final boolean mysql;
+    private String url;
+    private volatile boolean closed = false;
+
+    public Database(Config config, MinecraftServer server) {
+        this.config = config;
+        this.server = server;
+        this.mysql = "mysql".equalsIgnoreCase(config.storageType) || "mariadb".equalsIgnoreCase(config.storageType);
+    }
+
+    public boolean isMysql() { return mysql; }
+    public String prefix() { return config.tablePrefix; }
+    public String t(String name) { return config.tablePrefix + name; }
+
+    public void init() throws Exception {
+        if (mysql) {
+            String scheme = "mysql";
+            try {
+                Class.forName("com.mysql.cj.jdbc.Driver");
+            } catch (ClassNotFoundException e) {
+                try {
+                    Class.forName("org.mariadb.jdbc.Driver");
+                    scheme = "mariadb";
+                } catch (ClassNotFoundException e2) {
+                    throw new IllegalStateException("storage_type=mysql requires a MySQL or MariaDB JDBC driver " +
+                            "on the server classpath (drop the connector jar into the server's mods or libraries folder)");
+                }
+            }
+            url = "jdbc:" + scheme + "://" + config.host + ":" + config.port + "/" + config.databaseName
+                    + "?useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true"
+                    + "&characterEncoding=utf8&serverTimezone=UTC";
+        } else {
+            Class.forName("org.sqlite.JDBC");
+            Path dir = server.getServerDirectory().resolve("historykeeper");
+            Files.createDirectories(dir);
+            url = "jdbc:sqlite:" + dir.resolve("history.db").toAbsolutePath();
+        }
+        int size = mysql ? Math.max(2, config.poolSize) : Math.max(2, Math.min(4, config.poolSize));
+        for (int i = 0; i < size; i++) {
+            Connection c = open();
+            all.add(c);
+            pool.add(c);
+        }
+        Schema.create(this);
+    }
+
+    private Connection open() throws SQLException {
+        Connection c = mysql
+                ? DriverManager.getConnection(url, config.user, config.password)
+                : DriverManager.getConnection(url);
+        c.setAutoCommit(true);
+        if (!mysql) {
+            try (Statement s = c.createStatement()) {
+                s.execute("PRAGMA journal_mode=WAL");
+                s.execute("PRAGMA synchronous=NORMAL");
+                s.execute("PRAGMA busy_timeout=15000");
+                s.execute("PRAGMA foreign_keys=ON");
+            }
+        }
+        return c;
+    }
+
+    /** Borrow a connection; must be returned via {@link #release(Connection)}. */
+    public Connection borrow() throws SQLException {
+        synchronized (pool) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (pool.isEmpty()) {
+                if (closed) throw new SQLException("Database closed");
+                long waitMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (waitMs <= 0) throw new SQLException("Timed out waiting for a DB connection");
+                try { pool.wait(waitMs); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new SQLException("Interrupted");
+                }
+            }
+            Connection c = pool.poll();
+            if (c == null || c.isClosed()) {
+                c = open();
+                all.add(c);
+            }
+            return c;
+        }
+    }
+
+    public void release(Connection c) {
+        if (c == null) return;
+        synchronized (pool) {
+            pool.add(c);
+            pool.notifyAll();
+        }
+    }
+
+    public interface SqlWork<T> { T run(Connection c) throws SQLException; }
+
+    public <T> T with(SqlWork<T> work) throws SQLException {
+        Connection c = borrow();
+        try {
+            return work.run(c);
+        } finally {
+            release(c);
+        }
+    }
+
+    /** Same as {@link #with} but logs and swallows errors, returning a fallback. */
+    public <T> T withQuiet(SqlWork<T> work, T fallback) {
+        try {
+            return with(work);
+        } catch (SQLException e) {
+            HistoryKeeper.LOGGER.error("[HistoryKeeper] SQL error", e);
+            return fallback;
+        }
+    }
+
+    public void execute(String sql) throws SQLException {
+        with(c -> {
+            try (Statement s = c.createStatement()) { s.execute(sql); }
+            return null;
+        });
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        synchronized (pool) {
+            for (Connection c : all) {
+                try { c.close(); } catch (SQLException ignored) { }
+            }
+            all.clear();
+            pool.clear();
+            pool.notifyAll();
+        }
+    }
+}

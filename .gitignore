@@ -1,0 +1,7 @@
+build/
+run/
+.gradle/
+*.db
+*.db-shm
+*.db-wal
+.idea/
