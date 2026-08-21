@@ -119,6 +119,7 @@ public final class Schema {
             "CREATE INDEX IF NOT EXISTS idx_ctx_ts ON " + db.t("container_tx") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_chk_ts ON " + db.t("chunk_backups") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_rb_ts ON " + db.t("rollbacks") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_inv_ts ON " + db.t("inv_backups") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_ctx_pos ON " + db.t("container_tx") + " (dimension, x, y, z, ts)",
             "CREATE INDEX IF NOT EXISTS idx_ctx_actor ON " + db.t("container_tx") + " (actor, ts)",
             "CREATE INDEX IF NOT EXISTS idx_inv_player ON " + db.t("inv_backups") + " (player_uuid, kind, ts)",

@@ -75,7 +75,8 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 | `/hk undo` | revert the last rollback |
 | `/hk pause` / `/hk resume` | stop and restart logging |
 | `/hk reload` | reload the config |
-| `/hk purge` | delete records older than `purge_days` |
+| `/hk purge [days]` | delete records older than N days (defaults to `purge_days`) |
+| `/hk vacuum` | return space freed by a purge to the disk |
 
 Editing an offline player's inventory writes their `.dat` file directly and keeps a
 `.dat_hkold` copy as a safety net.
@@ -101,8 +102,9 @@ The mod is designed for databases that grow into tens of gigabytes.
   `EXPLAIN QUERY PLAN` confirms `SEARCH ... USING INDEX idx_blk_actor` where a
   `LOWER(actor)` predicate would degrade to `SCAN`.
 - **Chunked purge.** Retention deletes in 10k-row slices with a `ts` index on every
-  purged table, so it never holds a multi-minute write lock. Note SQLite does not
-  return freed pages to the OS without a manual `VACUUM`.
+  purged table, so it never holds a multi-minute write lock. Inventory snapshots are
+  included, since those blobs dominate disk use. SQLite does not return freed pages to
+  the OS by itself, so run `/hk vacuum` afterwards to actually shrink the file.
 - **Bounded rollbacks.** A rollback is capped at 200k changes and applied 2k blocks
   per tick, so the server keeps ticking instead of hitting the watchdog.
 - **Palette chunk snapshots.** Chunks store a block-state palette plus an index array

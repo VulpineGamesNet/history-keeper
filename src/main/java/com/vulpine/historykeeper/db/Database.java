@@ -167,6 +167,44 @@ public class Database implements AutoCloseable {
         });
     }
 
+    /**
+     * Reclaims space left behind by deletes. SQLite never shrinks its file on its own,
+     * so this is what actually returns disk space after a purge. MySQL uses OPTIMIZE TABLE.
+     */
+    public boolean vacuum() {
+        try {
+            if (mysql) {
+                for (String table : new String[]{"actions", "blocks", "container_tx",
+                                                 "chunk_backups", "rollbacks", "inv_backups"}) {
+                    execute("OPTIMIZE TABLE " + t(table));
+                }
+            } else {
+                // VACUUM cannot run inside a transaction and needs exclusive access.
+                Connection c = borrow();
+                try (Statement s = c.createStatement()) {
+                    s.execute("VACUUM");
+                } finally {
+                    release(c);
+                }
+            }
+            return true;
+        } catch (SQLException e) {
+            HistoryKeeper.LOGGER.error("[HistoryKeeper] vacuum failed", e);
+            return false;
+        }
+    }
+
+    /** Size of the SQLite file in bytes, or 0 when unknown (for example on MySQL). */
+    public long sizeOnDisk() {
+        if (mysql || url == null) return 0L;
+        try {
+            Path file = Path.of(url.substring("jdbc:sqlite:".length()));
+            return Files.exists(file) ? Files.size(file) : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
+    }
+
     @Override
     public void close() {
         closed = true;

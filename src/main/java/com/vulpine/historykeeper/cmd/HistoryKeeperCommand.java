@@ -65,12 +65,33 @@ public final class HistoryKeeperCommand {
             }))
             .then(Commands.literal("purge").executes(c -> {
                 if (notReady(c.getSource())) return 0;
+                    return purge(c.getSource(), Config.get().purgeDays);
+                })
+                .then(Commands.argument("days", IntegerArgumentType.integer(1))
+                    .executes(c -> {
+                        if (notReady(c.getSource())) return 0;
+                        return purge(c.getSource(), IntegerArgumentType.getInteger(c, "days"));
+                    })))
+
+            .then(Commands.literal("vacuum").executes(c -> {
+                if (notReady(c.getSource())) return 0;
                 var src = c.getSource();
-                reply(src, "Purging records older than " + Config.get().purgeDays + " day(s)...", ChatFormatting.YELLOW);
+                reply(src, "Compacting the database, this can take a while on a large file...",
+                        ChatFormatting.YELLOW);
                 CompletableRunner.run(() -> {
-                    long removed = HistoryKeeper.backups().purge();
-                    onServerThread(() -> reply(src, "Purge finished: " + removed + " record(s) removed.",
-                            ChatFormatting.GREEN));
+                    long before = HistoryKeeper.db().sizeOnDisk();
+                    boolean ok = HistoryKeeper.db().vacuum();
+                    long after = HistoryKeeper.db().sizeOnDisk();
+                    onServerThread(() -> {
+                        if (!ok) {
+                            reply(src, "Compaction failed; see the server log.", ChatFormatting.RED);
+                        } else if (before > 0 && after > 0) {
+                            reply(src, "Compaction finished: " + humanBytes(before) + " -> " + humanBytes(after)
+                                    + " (" + humanBytes(Math.max(0, before - after)) + " freed).", ChatFormatting.GREEN);
+                        } else {
+                            reply(src, "Compaction finished.", ChatFormatting.GREEN);
+                        }
+                    });
                 });
                 return 1;
             }))
@@ -215,8 +236,11 @@ public final class HistoryKeeperCommand {
                 new Help("/hk backup players", "Back up online players' inventories only.", null),
                 new Help("/hk backup chunks", "Snapshot the chunks around online players.",
                         "Chunk snapshots are large; automatic ones are off by default."),
-                new Help("/hk purge", "Delete records older than purge_days from the config.",
-                        "Runs in slices so it will not freeze a large database."));
+                new Help("/hk purge [days]", "Delete every record older than the given number of days.",
+                        "Without a number it uses purge_days from the config (default 30). "
+                        + "Runs in slices so it will not freeze a large database."),
+                new Help("/hk vacuum", "Give space freed by a purge back to the disk.",
+                        "SQLite never shrinks its file on its own. Run this after a big purge."));
             case "inventory" -> java.util.List.of(
                 new Help("/hk inventory <name>", "Open a player's inventory, online or offline.",
                         "You can edit it; changes are saved when you close the screen."),
@@ -504,6 +528,26 @@ public final class HistoryKeeperCommand {
                         ChatFormatting.GREEN);
             }
         }));
+    }
+
+    /** Deletes records older than the given number of days and reports the result. */
+    private static int purge(CommandSourceStack src, int days) {
+        if (days <= 0) {
+            reply(src, "Retention is disabled (purge_days = 0). Pass a number of days: /hk purge 30",
+                    ChatFormatting.RED);
+            return 0;
+        }
+        reply(src, "Purging records older than " + days + " day(s)...", ChatFormatting.YELLOW);
+        CompletableRunner.run(() -> {
+            long removed = HistoryKeeper.backups().purge(days);
+            onServerThread(() -> {
+                reply(src, "Purge finished: " + removed + " record(s) removed.", ChatFormatting.GREEN);
+                if (removed > 0 && !HistoryKeeper.db().isMysql()) {
+                    reply(src, "Run /hk vacuum to give the freed space back to the disk.", ChatFormatting.GRAY);
+                }
+            });
+        });
+        return 1;
     }
 
     /** Runs a chunk backup and reports how many chunks were captured. */

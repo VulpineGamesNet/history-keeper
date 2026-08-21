@@ -204,7 +204,16 @@ public class BackupService {
 
     /** Deletes rows older than purge_days. @return number of rows removed. */
     public long purge() {
-        int days = Config.get().purgeDays;
+        return purge(Config.get().purgeDays);
+    }
+
+    /**
+     * Deletes every record older than the given number of days.
+     *
+     * @param days age threshold; 0 or less does nothing
+     * @return number of rows removed
+     */
+    public long purge(int days) {
         if (days <= 0 || !HistoryKeeper.active()) return 0L;
         long cutoff = System.currentTimeMillis() - days * 86_400_000L;
         // A single unbounded DELETE against a multi-GB table holds a write lock for
@@ -212,7 +221,10 @@ public class BackupService {
         // yielding between them so normal writes keep flowing.
         final int slice = 10_000;
         long totalDeleted = 0;
-        for (String table : new String[]{"actions", "blocks", "container_tx", "chunk_backups", "rollbacks"}) {
+        // inv_backups is included because the gzipped item blobs are usually the
+        // biggest consumer of disk space by far.
+        for (String table : new String[]{"actions", "blocks", "container_tx",
+                                         "chunk_backups", "rollbacks", "inv_backups"}) {
             String sql = db.isMysql()
                     ? "DELETE FROM " + db.t(table) + " WHERE ts<? LIMIT " + slice
                     : "DELETE FROM " + db.t(table) + " WHERE id IN (SELECT id FROM " + db.t(table) +
