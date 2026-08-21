@@ -30,8 +30,19 @@ public final class InventoryService {
     // ---------- capture ----------
 
     public static void snapshot(ServerPlayer sp, String reason) {
+        snapshot(sp, reason, null);
+    }
+
+    /**
+     * @param onStored run once both blobs are committed, with the bytes written.
+     *                 Called on a background thread.
+     */
+    public static void snapshot(ServerPlayer sp, String reason, java.util.function.LongConsumer onStored) {
         Database db = HistoryKeeper.db();
-        if (db == null) return;
+        if (db == null) {
+            if (onStored != null) onStored.accept(0L);
+            return;
+        }
         HolderLookup.Provider lookup = sp.registryAccess();
         CompoundTag inv = saveContainerAsTag(sp.getInventory(), lookup);
         CompoundTag ec = saveContainerAsTag(sp.getEnderChestInventory(), lookup);
@@ -40,17 +51,19 @@ public final class InventoryService {
         long ts = System.currentTimeMillis();
 
         CompletableRunner.run(() -> {
-            store(db, uuid, name, "inventory", reason, ts, inv);
-            store(db, uuid, name, "enderchest", reason, ts, ec);
+            long bytes = store(db, uuid, name, "inventory", reason, ts, inv);
+            bytes += store(db, uuid, name, "enderchest", reason, ts, ec);
             prune(db, uuid);
+            if (onStored != null) onStored.accept(bytes);
         });
     }
 
-    private static void store(Database db, String uuid, String name, String kind, String reason,
+    /** @return bytes written, or 0 on failure. */
+    private static long store(Database db, String uuid, String name, String kind, String reason,
                               long ts, CompoundTag tag) {
         byte[] data = NbtUtil.toBytes(tag);
-        if (data == null) return;
-        db.withQuiet(c -> {
+        if (data == null) return 0L;
+        Boolean ok = db.withQuiet(c -> {
             try (PreparedStatement ps = c.prepareStatement("INSERT INTO " + db.t("inv_backups") +
                     " (ts,player_uuid,player_name,kind,reason,data) VALUES (?,?,?,?,?,?)")) {
                 ps.setLong(1, ts);
@@ -61,8 +74,9 @@ public final class InventoryService {
                 ps.setBytes(6, data);
                 ps.executeUpdate();
             }
-            return null;
-        }, null);
+            return Boolean.TRUE;
+        }, Boolean.FALSE);
+        return Boolean.TRUE.equals(ok) ? data.length : 0L;
     }
 
     private static void prune(Database db, String uuid) {

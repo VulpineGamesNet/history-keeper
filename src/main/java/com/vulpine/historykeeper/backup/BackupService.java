@@ -58,20 +58,54 @@ public class BackupService {
 
     /** Must run on the server thread to read live state; schedules itself there. */
     public void backupAllInventories() {
-        if (server == null || !HistoryKeeper.active()) return;
+        backupAllInventories("periodic", null);
+    }
+
+    /**
+     * @param onDone reports players backed up and bytes written once every snapshot
+     *               has actually been committed. Called on a background thread.
+     */
+    public void backupAllInventories(String reason, java.util.function.BiConsumer<Integer, Long> onDone) {
+        if (server == null || !HistoryKeeper.active()) {
+            if (onDone != null) onDone.accept(0, 0L);
+            return;
+        }
         server.execute(() -> {
-            for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-                InventoryService.snapshot(sp, "periodic");
+            var players = server.getPlayerList().getPlayers();
+            int total = players.size();
+            if (total == 0) {
+                lastInventoryBackup.set(System.currentTimeMillis());
+                if (onDone != null) onDone.accept(0, 0L);
+                return;
             }
-            lastInventoryBackup.set(System.currentTimeMillis());
+            java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(total);
+            java.util.concurrent.atomic.AtomicLong bytes = new java.util.concurrent.atomic.AtomicLong();
+            for (ServerPlayer sp : players) {
+                InventoryService.snapshot(sp, reason, written -> {
+                    bytes.addAndGet(written);
+                    if (remaining.decrementAndGet() == 0) {
+                        lastInventoryBackup.set(System.currentTimeMillis());
+                        if (onDone != null) onDone.accept(total, bytes.get());
+                    }
+                });
+            }
         });
     }
 
     public void backupActiveChunks() {
-        if (server == null || !HistoryKeeper.active()) return;
+        backupActiveChunks(null);
+    }
+
+    /** @param onDone reports how many chunks were queued, on the server thread. */
+    public void backupActiveChunks(java.util.function.IntConsumer onDone) {
+        if (server == null || !HistoryKeeper.active()) {
+            if (onDone != null) onDone.accept(0);
+            return;
+        }
         int radius = Math.max(0, Config.get().chunkBackupRadius);
         server.execute(() -> {
             Set<String> seen = new HashSet<>();
+            int queued = 0;
             for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
                 ServerLevel level = sp.serverLevel();
                 ChunkPos center = sp.chunkPosition();
@@ -80,10 +114,12 @@ public class BackupService {
                         int cx = center.x + dx, cz = center.z + dz;
                         if (!seen.add(level.dimension().location() + ":" + cx + ":" + cz)) continue;
                         backupChunk(level, cx, cz, "periodic");
+                        queued++;
                     }
                 }
             }
             lastChunkBackup.set(System.currentTimeMillis());
+            if (onDone != null) onDone.accept(queued);
         });
     }
 
@@ -166,10 +202,10 @@ public class BackupService {
         return root;
     }
 
-    /** Deletes rows older than purge_days. */
-    public void purge() {
+    /** Deletes rows older than purge_days. @return number of rows removed. */
+    public long purge() {
         int days = Config.get().purgeDays;
-        if (days <= 0 || !HistoryKeeper.active()) return;
+        if (days <= 0 || !HistoryKeeper.active()) return 0L;
         long cutoff = System.currentTimeMillis() - days * 86_400_000L;
         // A single unbounded DELETE against a multi-GB table holds a write lock for
         // minutes and stalls every logger thread. Delete in small slices instead,
@@ -192,13 +228,14 @@ public class BackupService {
                 if (deleted == null || deleted < slice) break;
                 try { Thread.sleep(50); } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return;
+                    return totalDeleted;
                 }
             }
         }
         if (totalDeleted > 0) {
             HistoryKeeper.LOGGER.info("[HistoryKeeper] purged {} record(s) older than {} day(s)", totalDeleted, days);
         }
+        return totalDeleted;
     }
 
     public void shutdown() {

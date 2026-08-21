@@ -31,6 +31,9 @@ import java.util.UUID;
 /** /historykeeper (aliases /hk, /hkeeper) command tree. */
 public final class HistoryKeeperCommand {
 
+    private static final String[] HELP_TOPICS =
+            {"inspect", "rollback", "backup", "inventory", "admin"};
+
     public static void register(CommandDispatcher<CommandSourceStack> d) {
         LiteralArgumentBuilder<CommandSourceStack> root = build("historykeeper");
         var registered = d.register(root);
@@ -41,6 +44,16 @@ public final class HistoryKeeperCommand {
     private static LiteralArgumentBuilder<CommandSourceStack> build(String name) {
         return Commands.literal(name)
             .requires(s -> s.hasPermission(2))
+            .executes(c -> help(c.getSource(), null))
+
+            .then(Commands.literal("help")
+                .executes(c -> help(c.getSource(), null))
+                .then(Commands.argument("topic", StringArgumentType.word())
+                    .suggests((ctx, b) -> {
+                        for (String t : HELP_TOPICS) b.suggest(t);
+                        return b.buildFuture();
+                    })
+                    .executes(c -> help(c.getSource(), StringArgumentType.getString(c, "topic")))))
 
             .then(Commands.literal("status").executes(c -> status(c.getSource())))
             .then(Commands.literal("pause").executes(c -> setPaused(c.getSource(), true)))
@@ -52,8 +65,13 @@ public final class HistoryKeeperCommand {
             }))
             .then(Commands.literal("purge").executes(c -> {
                 if (notReady(c.getSource())) return 0;
-                CompletableRunner.run(() -> HistoryKeeper.backups().purge());
-                reply(c.getSource(), "Purging old records in the background.", ChatFormatting.GREEN);
+                var src = c.getSource();
+                reply(src, "Purging records older than " + Config.get().purgeDays + " day(s)...", ChatFormatting.YELLOW);
+                CompletableRunner.run(() -> {
+                    long removed = HistoryKeeper.backups().purge();
+                    onServerThread(() -> reply(src, "Purge finished: " + removed + " record(s) removed.",
+                            ChatFormatting.GREEN));
+                });
                 return 1;
             }))
 
@@ -110,21 +128,21 @@ public final class HistoryKeeperCommand {
             .then(Commands.literal("backup")
                 .then(Commands.literal("all").executes(c -> {
                     if (notReady(c.getSource())) return 0;
-                    HistoryKeeper.backups().backupAllInventories();
-                    HistoryKeeper.backups().backupActiveChunks();
-                    reply(c.getSource(), "Backup of inventories and active chunks started.", ChatFormatting.GREEN);
+                    reply(c.getSource(), "Backup of inventories and active chunks started...", ChatFormatting.YELLOW);
+                    backupInventories(c.getSource());
+                    backupChunks(c.getSource());
                     return 1;
                 }))
                 .then(Commands.literal("players").executes(c -> {
                     if (notReady(c.getSource())) return 0;
-                    HistoryKeeper.backups().backupAllInventories();
-                    reply(c.getSource(), "Inventory backup started.", ChatFormatting.GREEN);
+                    reply(c.getSource(), "Inventory backup started...", ChatFormatting.YELLOW);
+                    backupInventories(c.getSource());
                     return 1;
                 }))
                 .then(Commands.literal("chunks").executes(c -> {
                     if (notReady(c.getSource())) return 0;
-                    HistoryKeeper.backups().backupActiveChunks();
-                    reply(c.getSource(), "Chunk backup started.", ChatFormatting.GREEN);
+                    reply(c.getSource(), "Chunk backup started...", ChatFormatting.YELLOW);
+                    backupChunks(c.getSource());
                     return 1;
                 })))
 
@@ -169,6 +187,92 @@ public final class HistoryKeeperCommand {
     }
 
     // ---------- implementations ----------
+
+    /** One help entry: the usage line, what it does, and an optional note. */
+    private record Help(String usage, String what, String note) { }
+
+    private static java.util.List<Help> helpFor(String topic) {
+        return switch (topic) {
+            case "inspect" -> java.util.List.of(
+                new Help("/hk inspect", "Toggle inspector mode.",
+                        "While on, breaking or right-clicking a block shows its history instead of using it."),
+                new Help("/hk inspect block <x> <y> <z> [page]", "History of one block: who broke, placed, or opened it.",
+                        "Click the [Next] and [Prev] buttons in chat to page through."),
+                new Help("/hk inspect player <name> [page]", "Everything a player did, newest first.", null),
+                new Help("/hk chunk", "Backups and recent builders for the chunk you are standing in.", null),
+                new Help("/hk player <name>", "List that player's stored inventory backups.",
+                        "The numbers shown are what you pass to /hk rollback player."));
+            case "rollback" -> java.util.List.of(
+                new Help("/hk rollback area <radius> <seconds> [player]", "Undo logged block changes around you.",
+                        "radius is in blocks, seconds is how far back in time. Add a name to only undo that player."),
+                new Help("/hk rollback chunk <radius> <backup>", "Restore whole chunks from a snapshot.",
+                        "radius 0 = just your chunk, 1 = the 3x3 around you. backup 1 = most recent."),
+                new Help("/hk rollback player <name> <backup> [enderchest]", "Restore a player's inventory snapshot.",
+                        "The player must be online. Their current items are snapshotted first."),
+                new Help("/hk undo", "Revert the last rollback you performed.", null));
+            case "backup" -> java.util.List.of(
+                new Help("/hk backup all", "Back up online players' inventories and their active chunks now.", null),
+                new Help("/hk backup players", "Back up online players' inventories only.", null),
+                new Help("/hk backup chunks", "Snapshot the chunks around online players.",
+                        "Chunk snapshots are large; automatic ones are off by default."),
+                new Help("/hk purge", "Delete records older than purge_days from the config.",
+                        "Runs in slices so it will not freeze a large database."));
+            case "inventory" -> java.util.List.of(
+                new Help("/hk inventory <name>", "Open a player's inventory, online or offline.",
+                        "You can edit it; changes are saved when you close the screen."),
+                new Help("/hk enderchest <name>", "Open a player's ender chest, online or offline.", null));
+            case "admin" -> java.util.List.of(
+                new Help("/hk status", "Show queue size, rows written, backups, and memory use.", null),
+                new Help("/hk pause", "Stop recording new events.", "Lookups and rollbacks keep working."),
+                new Help("/hk resume", "Start recording again.", null),
+                new Help("/hk reload", "Reload config/historykeeper.toml without restarting.", null));
+            default -> java.util.List.of();
+        };
+    }
+
+    private static int help(CommandSourceStack src, String topic) {
+        if (topic == null) {
+            reply(src, "---- History Keeper ----", ChatFormatting.GOLD);
+            reply(src, "Records what happens on the server so you can look it up and undo it.",
+                    ChatFormatting.GRAY);
+            src.sendSuccess(() -> Component.literal("Topics: ").withStyle(ChatFormatting.GRAY)
+                    .append(topicButtons()), false);
+            reply(src, "Aliases: /historykeeper, /hk, /hkeeper", ChatFormatting.DARK_GRAY);
+            return 1;
+        }
+        String key = topic.toLowerCase(java.util.Locale.ROOT);
+        var entries = helpFor(key);
+        if (entries.isEmpty()) {
+            reply(src, "No help topic called '" + topic + "'.", ChatFormatting.RED);
+            src.sendSuccess(() -> Component.literal("Topics: ").withStyle(ChatFormatting.GRAY)
+                    .append(topicButtons()), false);
+            return 0;
+        }
+        reply(src, "---- History Keeper: " + key + " ----", ChatFormatting.GOLD);
+        for (Help h : entries) {
+            src.sendSuccess(() -> Component.literal(h.usage()).withStyle(ChatFormatting.YELLOW), false);
+            reply(src, "  " + h.what(), ChatFormatting.WHITE);
+            if (h.note() != null) reply(src, "  " + h.note(), ChatFormatting.GRAY);
+        }
+        return 1;
+    }
+
+    /** Clickable list of the help topics. */
+    private static Component topicButtons() {
+        net.minecraft.network.chat.MutableComponent out = Component.literal("");
+        for (int i = 0; i < HELP_TOPICS.length; i++) {
+            String t = HELP_TOPICS[i];
+            if (i > 0) out.append(Component.literal(" "));
+            out.append(Component.literal("[" + t + "]").withStyle(net.minecraft.network.chat.Style.EMPTY
+                    .withColor(ChatFormatting.GREEN)
+                    .withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                            net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, "/hk help " + t))
+                    .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
+                            net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                            Component.literal("/hk help " + t)))));
+        }
+        return out;
+    }
 
     private static int status(CommandSourceStack src) {
         LogWriter w = HistoryKeeper.writer();
@@ -328,33 +432,28 @@ public final class HistoryKeeperCommand {
     }
 
     private static int rollbackArea(CommandSourceStack src, int radius, int seconds, String player) {
-        try {
-            BlockPos center = src.getPlayerOrException().blockPosition();
-            RollbackService.rollbackArea(src.getLevel(), center, radius, seconds, player, src.getTextName(),
-                    msg -> reply(src, msg, ChatFormatting.GREEN));
-            return 1;
-        } catch (Exception e) {
-            reply(src, "This command must be run by a player.", ChatFormatting.RED);
-            return 0;
-        }
+        if (notReady(src)) return 0;
+        // Works from the console and command blocks too: fall back to the source position.
+        BlockPos center = BlockPos.containing(src.getPosition());
+        RollbackService.rollbackArea(src.getLevel(), center, radius, seconds, player, src.getTextName(),
+                msg -> reply(src, msg, ChatFormatting.GREEN));
+        return 1;
     }
 
     private static int rollbackChunks(CommandSourceStack src, int radius, int backup) {
-        try {
-            ServerPlayer sp = src.getPlayerOrException();
-            ServerLevel level = src.getLevel();
-            int cx = sp.chunkPosition().x, cz = sp.chunkPosition().z;
-            for (int dx = -radius; dx <= radius; dx++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    RollbackService.restoreChunk(level, cx + dx, cz + dz, backup, src.getTextName(),
-                            msg -> reply(src, msg, ChatFormatting.GREEN));
-                }
+        if (notReady(src)) return 0;
+        ServerLevel level = src.getLevel();
+        BlockPos center = BlockPos.containing(src.getPosition());
+        int cx = center.getX() >> 4, cz = center.getZ() >> 4;
+        int chunks = (2 * radius + 1) * (2 * radius + 1);
+        reply(src, "Restoring " + chunks + " chunk(s) from backup #" + backup + "...", ChatFormatting.YELLOW);
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                RollbackService.restoreChunk(level, cx + dx, cz + dz, backup, src.getTextName(),
+                        msg -> reply(src, msg, ChatFormatting.GREEN));
             }
-            return 1;
-        } catch (Exception e) {
-            reply(src, "This command must be run by a player.", ChatFormatting.RED);
-            return 0;
         }
+        return 1;
     }
 
     private static int rollbackPlayer(CommandSourceStack src, String target, int backup, String kind) {
@@ -393,6 +492,37 @@ public final class HistoryKeeperCommand {
                 ? "History Keeper failed to start its database; check the server log."
                 : "History Keeper is not ready yet.", ChatFormatting.RED);
         return true;
+    }
+
+    /** Runs an inventory backup and reports when the data is actually committed. */
+    private static void backupInventories(CommandSourceStack src) {
+        HistoryKeeper.backups().backupAllInventories("manual", (players, bytes) -> onServerThread(() -> {
+            if (players == 0) {
+                reply(src, "Inventory backup finished: no players online.", ChatFormatting.GREEN);
+            } else {
+                reply(src, "Inventory backup finished: " + players + " player(s), " + humanBytes(bytes) + " stored.",
+                        ChatFormatting.GREEN);
+            }
+        }));
+    }
+
+    /** Runs a chunk backup and reports how many chunks were captured. */
+    private static void backupChunks(CommandSourceStack src) {
+        HistoryKeeper.backups().backupActiveChunks(chunks ->
+                reply(src, chunks == 0
+                        ? "Chunk backup finished: no active chunks to save."
+                        : "Chunk backup finished: " + chunks + " chunk(s) captured.", ChatFormatting.GREEN));
+    }
+
+    private static void onServerThread(Runnable r) {
+        var server = HistoryKeeper.server();
+        if (server != null) server.execute(r);
+    }
+
+    private static String humanBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0);
+        return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     private static void reply(CommandSourceStack src, String msg, ChatFormatting color) {
