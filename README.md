@@ -59,6 +59,7 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 
 | Command | Description |
 |---|---|
+| `/hk help [topic]` | command reference; topics are inspect, rollback, backup, inventory, admin |
 | `/hk status` | queue size, rows written, writer threads, last backups, memory |
 | `/hk inspect` | toggle inspector; break or right-click a block to see its history |
 | `/hk inspect block <x> <y> <z> [page]` | block history with clickable pagination |
@@ -68,7 +69,7 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 | `/hk inventory <name>` | open an online or offline player's inventory, editable |
 | `/hk enderchest <name>` | same for the ender chest |
 | `/hk backup all\|players\|chunks` | force a backup now |
-| `/hk rollback area <radius> <seconds> [player]` | revert logged block changes |
+| `/hk rollback area <radius> <seconds> [player]` | revert logged block changes (works from console too) |
 | `/hk rollback chunk <radius> <backup>` | restore chunk snapshots around you |
 | `/hk rollback player <name> <backup> [enderchest]` | restore an inventory snapshot |
 | `/hk undo` | revert the last rollback |
