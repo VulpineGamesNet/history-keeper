@@ -1,6 +1,7 @@
 plugins {
     id 'java'
     id 'net.neoforged.moddev' version '2.0.144'
+    id 'me.modmuss50.mod-publish-plugin' version '2.1.1'
 }
 
 version = mod_version
@@ -9,6 +10,7 @@ group = mod_group_id
 base { archivesName = mod_id }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+java.withSourcesJar()
 
 neoForge {
     version = project.neo_version
@@ -74,4 +76,64 @@ processResources {
 // Let `./gradlew runServer` accept console commands from stdin.
 tasks.matching { it.name == 'runServer' }.configureEach {
     standardInput = System.in
+}
+
+// ---------------------------------------------------------------------------------------------
+// Publishing to CurseForge (and optionally a GitHub release), driven by the same PUB_* variables
+// as the Wallet mods. `./gradlew publishMods` is a dry run unless PUB_MODS_ENABLE=true and
+// PUB_DRY_RUN is not true; a dry run writes what it would upload under build/publishMods.
+// ---------------------------------------------------------------------------------------------
+
+static String env(String name) {
+    def value = System.getenv(name)
+    return value == null || value.isBlank() ? null : value
+}
+
+static boolean envTrue(String name) {
+    return 'true'.equalsIgnoreCase(env(name))
+}
+
+/** The newest release's notes: the first "## " section of CHANGELOG.md, without its heading. */
+static String latestChangelogSection(String changelog) {
+    def lines = changelog.readLines()
+    int start = lines.findIndexOf { it.startsWith('## ') }
+    if (start < 0) return changelog.trim()
+    int next = lines.drop(start + 1).findIndexOf { it.startsWith('## ') }
+    int end = next < 0 ? lines.size() : start + 1 + next
+    return lines.subList(start + 1, end).join('\n').trim()
+}
+
+publishMods {
+    dryRun = envTrue('PUB_DRY_RUN') || !envTrue('PUB_MODS_ENABLE')
+
+    file = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    additionalFiles.from(tasks.named('sourcesJar', Jar).flatMap { it.archiveFile })
+    type = STABLE
+    version = project.mod_version
+    displayName = "${project.mod_name} ${project.mod_version} NeoForge ${project.minecraft_version}"
+    changelog = providers.fileContents(layout.projectDirectory.file('CHANGELOG.md')).asText
+            .map { latestChangelogSection(it) }
+    modLoaders.add('neoforge')
+
+    if (env('PUB_CURSEFORGE_PROJECT_ID') != null) {
+        curseforge {
+            projectId = env('PUB_CURSEFORGE_PROJECT_ID')
+            accessToken = env('PUB_CURSEFORGE_TOKEN')
+            minecraftVersions.add(project.minecraft_version)
+            javaVersions.add(JavaVersion.VERSION_21)
+            // Server-side only: CurseForge gets the Server tag and not the Client one, so
+            // launchers and players know clients do not need it.
+            client = false
+            server = true
+        }
+    }
+
+    if (envTrue('PUB_GITHUB_ENABLE')) {
+        github {
+            accessToken = env('GITHUB_TOKEN')
+            repository = 'VulpineGamesNet/history-keeper'
+            commitish = 'main'
+            tagName = "v${project.mod_version}"
+        }
+    }
 }

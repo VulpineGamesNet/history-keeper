@@ -1,0 +1,38 @@
+<h1>History Keeper</h1>
+<p><strong>Find out who did what on your server, and undo it.</strong> History Keeper logs player actions to an SQL database, and staff can look them up, roll them back and inspect inventories, all from chat. Server-side only: players join with an unmodded client. For NeoForge 1.21.1.</p>
+<h2>Features</h2>
+<ul>
+<li><strong>Logs what matters</strong>: block breaks and placements, explosions, container transactions, interactions, chat, commands, logins, item pickups and drops, dimension changes, deaths and kills. Each category can be turned off.</li>
+<li><strong>Inspector</strong>: run <code>/hk inspect</code>, then break or right-click a block to see its history. Look up a block or a player with clickable pages, and export any history to CSV.</li>
+<li><strong>Rollbacks</strong>: revert an area to how it was a given number of seconds ago, for everyone or for one player. Restore chunk snapshots or player inventories, and undo a rollback.</li>
+<li><strong>Inventories</strong>: open and edit any player's inventory or ender chest, even offline, and see their Curios slots. Inventory backups are taken every 10 minutes by default.</li>
+<li><strong>Built for big modded servers</strong>: logging never slows the server tick, and lookups stay fast past 20GB. Fake players from automation mods and resource dimensions can be filtered out so they do not flood the log.</li>
+</ul>
+<h2>Zero configuration</h2>
+<p>Drop the jar into the server's <code>mods/</code> folder. History is stored in an SQLite database at <code>historykeeper/history.db</code>, and <code>config/historykeeper.toml</code> is created with defaults. For MySQL or MariaDB, put the connector jar on the server's classpath and set <code>storage_type = "mysql"</code>.</p>
+<h2>Commands</h2>
+<p>All commands need permission level 2. Aliases: <code>/hk</code>, <code>/historykeeper</code>, <code>/hkeeper</code>.</p>
+<table>
+<thead>
+<tr><th>Command</th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td><code>/hk help</code></td><td>Command reference</td></tr>
+<tr><td><code>/hk inspect</code></td><td>Toggle the inspector</td></tr>
+<tr><td><code>/hk inspect block &lt;x&gt; &lt;y&gt; &lt;z&gt;</code></td><td>History of a block</td></tr>
+<tr><td><code>/hk inspect player &lt;name&gt;</code></td><td>A player's actions</td></tr>
+<tr><td><code>/hk rollback area &lt;radius&gt; &lt;seconds&gt; [player]</code></td><td>Revert logged block changes</td></tr>
+<tr><td><code>/hk undo</code></td><td>Revert the last rollback</td></tr>
+<tr><td><code>/hk inventory &lt;name&gt;</code></td><td>Open a player's inventory</td></tr>
+<tr><td><code>/hk enderchest &lt;name&gt;</code></td><td>Open a player's ender chest</td></tr>
+<tr><td><code>/hk backup all</code></td><td>Take backups now</td></tr>
+<tr><td><code>/hk status</code></td><td>Logging and backup status</td></tr>
+<tr><td><code>/hk purge [days]</code></td><td>Delete old records</td></tr>
+</tbody>
+</table>
+<p>The full list is in the README.</p>
+<h2>Links</h2>
+<ul>
+<li>Source and issues: <a href="https://github.com/VulpineGamesNet/history-keeper">https://github.com/VulpineGamesNet/history-keeper</a></li>
+<li>License: MIT</li>
+</ul>
