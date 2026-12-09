@@ -11,7 +11,8 @@ CoreProtect and Essential Core.
 
 ## Install
 
-1. Build with `./gradlew build` (or grab `build/libs/historykeeper-1.0.0.jar`).
+1. Download the jar from CurseForge or the GitHub releases, or build it with `./gradlew build`
+   (`build/libs/historykeeper-<version>.jar`).
 2. Drop the jar into the server's `mods/` folder. Do not install on clients.
 3. Start the server once; `config/historykeeper.toml` is created with defaults.
 
@@ -147,6 +148,18 @@ Editing an offline player's inventory writes their `.dat` file directly and keep
 - `chunk_backup_minutes` is 0 by default because full chunk snapshots are expensive;
   area rollback from the `blocks` log covers most griefing cases without it.
 - `purge_days` keeps the database from growing forever.
+
+## Releasing
+
+1. Bump `mod_version` in `gradle.properties` and add a `## <version>` section at the top of
+   `CHANGELOG.md`; that section becomes the release notes.
+2. Merge to `main`, then push a tag named after the version, e.g. `v1.2.2`.
+3. The release workflow checks that the tag and changelog match, builds, and uploads the jar to
+   CurseForge (marked server-only, NeoForge, Java 21).
+
+Publishing is configured through repository variables `PUB_CURSEFORGE_PROJECT_ID`,
+`PUB_MODS_ENABLE=true` and `PUB_DRY_RUN=false`, and the secret `PUB_CURSEFORGE_TOKEN`. Without
+them `publishMods` is a dry run.
 
 ## License
 

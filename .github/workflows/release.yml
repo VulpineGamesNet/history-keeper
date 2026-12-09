@@ -1,0 +1,66 @@
+name: release
+
+# Push a tag named after mod_version (e.g. v1.2.2) to build and upload that version.
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check tag matches mod_version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VERSION=$(grep '^mod_version=' gradle.properties | cut -d= -f2 | tr -d '\r')
+          if [[ "$TAG" != "$VERSION" ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' does not match mod_version '$VERSION' in gradle.properties."
+            exit 1
+          fi
+          echo "✓ Tag matches mod_version $VERSION."
+
+      # The upload's notes are the first "## " section of CHANGELOG.md, so it must be this release's.
+      - name: Check changelog has this version on top
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          FIRST=$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## //' | tr -d '\r')
+          if [[ "$FIRST" != "$TAG" ]]; then
+            echo "::error::CHANGELOG.md starts with '## $FIRST', expected '## $TAG'."
+            exit 1
+          fi
+          echo "✓ CHANGELOG.md starts with $TAG."
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: 'microsoft'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUB_GITHUB_ENABLE: ${{ vars.PUB_GITHUB_ENABLE }}
+          PUB_DRY_RUN: ${{ vars.PUB_DRY_RUN }}
+          PUB_MODS_ENABLE: ${{ vars.PUB_MODS_ENABLE }}
+          PUB_CURSEFORGE_PROJECT_ID: ${{ vars.PUB_CURSEFORGE_PROJECT_ID }}
+          PUB_CURSEFORGE_TOKEN: ${{ secrets.PUB_CURSEFORGE_TOKEN }}
+        run: ./gradlew build publishMods --no-daemon --stacktrace --console=plain
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: build/libs/
