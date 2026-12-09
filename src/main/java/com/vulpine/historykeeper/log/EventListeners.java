@@ -2,6 +2,7 @@ package com.vulpine.historykeeper.log;
 
 import com.vulpine.historykeeper.Config;
 import com.vulpine.historykeeper.HistoryKeeper;
+import com.vulpine.historykeeper.cmd.HistoryKeeperCommand;
 import com.vulpine.historykeeper.cmd.Inspector;
 import com.vulpine.historykeeper.db.LogWriter;
 import com.vulpine.historykeeper.inv.InventoryService;
@@ -163,6 +164,7 @@ public class EventListeners {
 
     @SubscribeEvent
     public void onCommand(CommandEvent event) {
+        HistoryKeeperCommand.refundSpam(event.getParseResults());
         if (!HistoryKeeper.active()) return;
         String cmd = "/" + event.getParseResults().getReader().getString();
         Config cfg = Config.get();

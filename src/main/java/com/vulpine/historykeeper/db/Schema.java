@@ -11,12 +11,19 @@ public final class Schema {
     public static void create(Database db) throws SQLException {
         boolean my = db.isMysql();
         String pk = my ? "BIGINT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT";
+        // dictionary ids are referenced as INT columns, so their PK is INT, not BIGINT
+        String dictPk = my ? "INT AUTO_INCREMENT PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT";
         String text = my ? "TEXT" : "TEXT";
         // MySQL's default collation is already case-insensitive; SQLite needs COLLATE NOCASE
         // so that `actor = ?` stays index-backed instead of needing LOWER(actor).
         String str = my ? "VARCHAR(191)" : "TEXT COLLATE NOCASE";
         String blob = my ? "LONGBLOB" : "BLOB";
         String engine = my ? " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" : "";
+        // MariaDB-only: transparent page compression on the high-volume row tables. The
+        // dictionary schema makes rows repetitive by design, which is exactly what page
+        // compression eats. MySQL uses a different, filesystem-dependent mechanism, so it
+        // is skipped there rather than risking a failed CREATE at boot.
+        String compressed = engine + (db.isMariadb() ? " PAGE_COMPRESSED=1" : "");
 
         List<String> ddl = List.of(
             // players (uuid <-> name mapping)
@@ -25,6 +32,26 @@ public final class Schema {
                 "name " + str + " NOT NULL," +
                 "first_seen BIGINT NOT NULL," +
                 "last_seen BIGINT NOT NULL" +
+            ")" + engine,
+
+            // dictionaries: repeated strings stored once, referenced by INT id from hk_blocks
+            "CREATE TABLE IF NOT EXISTS " + db.t("actors") + " (" +
+                "id " + dictPk + "," +
+                "name " + str + " NOT NULL UNIQUE," +
+                "uuid " + str +
+            ")" + engine,
+
+            "CREATE TABLE IF NOT EXISTS " + db.t("dims") + " (" +
+                "id " + dictPk + "," +
+                "name " + str + " NOT NULL UNIQUE" +
+            ")" + engine,
+
+            // state is TEXT (serialized block states can be long), deduped via the hash
+            // index plus a full compare in Dicts, not via a unique constraint
+            "CREATE TABLE IF NOT EXISTS " + db.t("states") + " (" +
+                "id " + dictPk + "," +
+                "hash BIGINT NOT NULL," +
+                "state " + text + " NOT NULL" +
             ")" + engine,
 
             // generic action log (blocks, interactions, items, chat, commands, ...)
@@ -39,23 +66,22 @@ public final class Schema {
                 "target " + text + "," +
                 "detail " + text + "," +
                 "rolled_back TINYINT NOT NULL DEFAULT 0" +
-            ")" + engine,
+            ")" + compressed,
 
-            // block changes with enough state to roll back
+            // block changes with enough state to roll back; strings live in the dictionaries
             "CREATE TABLE IF NOT EXISTS " + db.t("blocks") + " (" +
                 "id " + pk + "," +
                 "ts BIGINT NOT NULL," +
-                "actor " + str + " NOT NULL," +
-                "actor_uuid " + str + "," +
-                "dimension " + str + " NOT NULL," +
+                "actor_id INT NOT NULL," +             // -> hk_actors
+                "dim_id INT NOT NULL," +               // -> hk_dims
                 "x INT NOT NULL, y INT NOT NULL, z INT NOT NULL," +
                 "chunk_x INT NOT NULL, chunk_z INT NOT NULL," +
-                "action " + str + " NOT NULL," +      // break | place | explode | flow
-                "old_state " + text + "," +            // serialized BlockState
-                "new_state " + text + "," +
+                "action TINYINT NOT NULL," +           // Dicts.actionId: break | place | explode | flow
+                "old_state_id INT," +                  // -> hk_states, NULL = none
+                "new_state_id INT," +
                 "old_nbt " + blob + "," +               // block entity NBT if any
                 "rolled_back TINYINT NOT NULL DEFAULT 0" +
-            ")" + engine,
+            ")" + compressed,
 
             // container transactions (item taken/put)
             "CREATE TABLE IF NOT EXISTS " + db.t("container_tx") + " (" +
@@ -69,7 +95,7 @@ public final class Schema {
                 "amount INT NOT NULL," +               // positive = added, negative = removed
                 "container " + str + "," +
                 "rolled_back TINYINT NOT NULL DEFAULT 0" +
-            ")" + engine,
+            ")" + compressed,
 
             // full inventory / enderchest snapshots
             "CREATE TABLE IF NOT EXISTS " + db.t("inv_backups") + " (" +
@@ -111,11 +137,12 @@ public final class Schema {
             "CREATE INDEX IF NOT EXISTS idx_act_actor ON " + db.t("actions") + " (actor, ts)",
             "CREATE INDEX IF NOT EXISTS idx_act_cat ON " + db.t("actions") + " (category, ts)",
             "CREATE INDEX IF NOT EXISTS idx_act_pos ON " + db.t("actions") + " (dimension, x, y, z)",
-            "CREATE INDEX IF NOT EXISTS idx_blk_pos ON " + db.t("blocks") + " (dimension, x, y, z, ts)",
-            "CREATE INDEX IF NOT EXISTS idx_blk_chunk ON " + db.t("blocks") + " (dimension, chunk_x, chunk_z, ts)",
-            "CREATE INDEX IF NOT EXISTS idx_blk_actor ON " + db.t("blocks") + " (actor, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_pos ON " + db.t("blocks") + " (dim_id, x, y, z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_chunk ON " + db.t("blocks") + " (dim_id, chunk_x, chunk_z, ts)",
+            "CREATE INDEX IF NOT EXISTS idx_blk_actor ON " + db.t("blocks") + " (actor_id, ts)",
             // purge deletes by age, so every purged table needs a ts index
             "CREATE INDEX IF NOT EXISTS idx_blk_ts ON " + db.t("blocks") + " (ts)",
+            "CREATE INDEX IF NOT EXISTS idx_states_hash ON " + db.t("states") + " (hash)",
             "CREATE INDEX IF NOT EXISTS idx_ctx_ts ON " + db.t("container_tx") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_chk_ts ON " + db.t("chunk_backups") + " (ts)",
             "CREATE INDEX IF NOT EXISTS idx_rb_ts ON " + db.t("rollbacks") + " (ts)",

@@ -53,6 +53,51 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 Each category can be toggled in the config, and commands can be filtered with `command_blacklist`
 so logins and passwords are never stored.
 
+### Filtering out fake players
+
+Automation mods act through fake players, and on a busy modded server those can produce orders of
+magnitude more block activity than every real player combined — none of it grief. `actor_blacklist`
+drops their rows before they are ever queued:
+
+```toml
+actor_blacklist = ["[JustDiresFakePlayer]", "rftools_builder"]
+```
+
+Matching is on the **whole name** and case-insensitive, unlike `command_blacklist`, which is a
+substring test. That is deliberate: a substring rule would mean blacklisting `Fox` also silently
+stopped logging `Foxy`, and the gap would only show up when someone needed the history. Empty by
+default, so nothing is dropped unless asked for. `/hk status` reports a `filtered` count and lists
+the active entries, so the rule is never invisible.
+
+### Filtering out dimensions
+
+Disposable mining/resource dimensions are the other firehose: one quarry session can write tens
+of millions of rows that answer no investigative question, because those dimensions reset anyway.
+`dimension_blacklist` drops every row from a listed dimension before it is queued:
+
+```toml
+dimension_blacklist = ["allthemodium:mining"]
+```
+
+Matching is whole-id and case-insensitive, like `actor_blacklist`, and filtered rows count into
+the same `filtered` counter in `/hk status`.
+
+## Storage format
+
+Since 1.2.0 the block log is normalized: actor names, dimension ids and serialized block states
+live once in dictionary tables (`hk_actors`, `hk_dims`, `hk_states`) and `hk_blocks` references
+them by INT id, cutting the per-row cost to roughly a quarter. On MariaDB the high-volume tables
+are additionally created with `PAGE_COMPRESSED=1` (skipped on MySQL and SQLite, where the
+mechanism differs or does not exist).
+
+A pre-1.2.0 database is migrated automatically: at boot the old `hk_blocks` is renamed aside
+(a metadata-only operation), logging continues into the new schema immediately, and a background
+thread copies the old rows over newest-first in small slices, then drops the old table. `/hk
+status` shows the remaining row count while it runs. Rows older than `purge_days` or matching
+the blacklists are dropped instead of copied. Until a row is migrated it is invisible to
+`/hk inspect` and rollback - recent history comes back within minutes because newest rows go
+first. An interrupted migration resumes at the next boot.
+
 ## Commands
 
 Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
@@ -64,10 +109,12 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 | `/hk inspect` | toggle inspector; break or right-click a block to see its history |
 | `/hk inspect block <x> <y> <z> [page]` | block history with clickable pagination |
 | `/hk inspect player <name> [page]` | a player's action history |
+| `/hk inspect block <x> <y> <z> export` / `/hk inspect player <name> export` | write that history to `historykeeper/exports/*.csv`; also the `[Export]` button under every page |
 | `/hk player <name>` | list that player's inventory backups |
 | `/hk chunk` | backups and recent builders for the chunk you stand in |
 | `/hk inventory <name>` | open an online or offline player's inventory, editable |
 | `/hk enderchest <name>` | same for the ender chest |
+| `/hk curios <name>` | look at an online or offline player's Curios slots, read-only; chat lists which slot holds what |
 | `/hk backup all\|players\|chunks` | force a backup now |
 | `/hk rollback area <radius> <seconds> [player]` | revert logged block changes (works from console too) |
 | `/hk rollback chunk <radius> <backup>` | restore chunk snapshots around you |
@@ -77,6 +124,18 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 | `/hk reload` | reload the config |
 | `/hk purge [days]` | delete records older than N days (defaults to `purge_days`) |
 | `/hk vacuum` | return space freed by a purge to the disk |
+
+An export holds up to 5000 rows per source table (the chat view stops at 200-300), newest first,
+with UTC timestamps. Small exports also get a `[Copy]` button that puts the CSV on the clipboard
+of whoever ran it, for staff without access to the server's files. Works from the console too.
+
+`/hk` buttons are chat commands, and vanilla kicks a non-op for spamming after about ten quick
+ones. History Keeper refunds that spam count for its own commands, so staff without op can page
+freely; everything else they type is still counted.
+
+`/hk curios` reads the data Curios saves with the player rather than calling its API, so there is
+no dependency: without Curios, or for a player with no slots, it just says so. Cosmetic slots are
+shown too (occupied ones), since they hold real items.
 
 Editing an offline player's inventory writes their `.dat` file directly and keeps a
 `.dat_hkold` copy as a safety net.

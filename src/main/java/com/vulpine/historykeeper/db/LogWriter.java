@@ -25,6 +25,8 @@ public class LogWriter {
     private final List<Thread> threads = new ArrayList<>();
     private final AtomicLong written = new AtomicLong();
     private final AtomicLong dropped = new AtomicLong();
+    /** Rows discarded by actor_blacklist. Separate from dropped, which means backpressure. */
+    private final AtomicLong filtered = new AtomicLong();
     private final AtomicLong lastFlushMicros = new AtomicLong();
     private volatile boolean running = true;
 
@@ -50,6 +52,7 @@ public class LogWriter {
     public int queueSize() { return queue.size(); }
     public long writtenCount() { return written.get(); }
     public long droppedCount() { return dropped.get(); }
+    public long filteredCount() { return filtered.get(); }
     public long lastFlushMicros() { return lastFlushMicros.get(); }
     public int threadCount() { return threads.size(); }
 
@@ -64,14 +67,31 @@ public class LogWriter {
 
     // ---- convenience static entry points used by listeners ----
 
+    /**
+     * Shared preamble for every entry point below: returns the live writer, or null when
+     * logging is off or this actor/dimension is filtered out. Putting the blacklist checks
+     * here rather than in the callers means every caller is covered by construction - the
+     * event handlers do not each have to remember them.
+     */
+    private static LogWriter ready(String actor, String dimension) {
+        LogWriter w = INSTANCE;
+        if (w == null || !HistoryKeeper.active()) return null;
+        Config cfg = Config.get();
+        if (!cfg.actorAllowed(actor) || !cfg.dimensionAllowed(dimension)) {
+            w.filtered.incrementAndGet();
+            return null;
+        }
+        return w;
+    }
+
     public static void log(String category, String actor, String detail, String target) {
         log(category, actor, null, null, 0, 0, 0, target, detail);
     }
 
     public static void log(String category, String actor, String actorUuid, String dimension,
                            int x, int y, int z, String target, String detail) {
-        LogWriter w = INSTANCE;
-        if (w == null || !HistoryKeeper.active()) return;
+        LogWriter w = ready(actor, dimension);
+        if (w == null) return;
         w.enqueue(new Row(Kind.ACTION, new Object[]{
                 System.currentTimeMillis(), category, actor, actorUuid, dimension, x, y, z, target, detail
         }));
@@ -79,8 +99,8 @@ public class LogWriter {
 
     public static void logBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
                                 String action, String oldState, String newState, byte[] oldNbt) {
-        LogWriter w = INSTANCE;
-        if (w == null || !HistoryKeeper.active()) return;
+        LogWriter w = ready(actor, dimension);
+        if (w == null) return;
         w.enqueue(new Row(Kind.BLOCK, new Object[]{
                 System.currentTimeMillis(), actor, actorUuid, dimension, x, y, z,
                 x >> 4, z >> 4, action, oldState, newState, oldNbt
@@ -89,8 +109,8 @@ public class LogWriter {
 
     public static void logContainer(String actor, String actorUuid, String dimension, int x, int y, int z,
                                     String item, int amount, String container) {
-        LogWriter w = INSTANCE;
-        if (w == null || !HistoryKeeper.active()) return;
+        LogWriter w = ready(actor, dimension);
+        if (w == null) return;
         w.enqueue(new Row(Kind.CONTAINER, new Object[]{
                 System.currentTimeMillis(), actor, actorUuid, dimension, x, y, z, item, amount, container
         }));
@@ -129,19 +149,35 @@ public class LogWriter {
                         " (ts,category,actor,actor_uuid,dimension,x,y,z,target,detail) VALUES (?,?,?,?,?,?,?,?,?,?)");
                  PreparedStatement blk = c.prepareStatement(
                         "INSERT INTO " + db.t("blocks") +
-                        " (ts,actor,actor_uuid,dimension,x,y,z,chunk_x,chunk_z,action,old_state,new_state,old_nbt)" +
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                        " (ts,actor_id,dim_id,x,y,z,chunk_x,chunk_z,action,old_state_id,new_state_id,old_nbt)" +
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
                  PreparedStatement ctx = c.prepareStatement(
                         "INSERT INTO " + db.t("container_tx") +
                         " (ts,actor,actor_uuid,dimension,x,y,z,item,amount,container) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
 
                 int a = 0, b = 0, x = 0;
                 for (Row r : batch) {
-                    PreparedStatement ps = switch (r.kind()) { case ACTION -> act; case BLOCK -> blk; case CONTAINER -> ctx; };
                     Object[] v = r.values();
+                    if (r.kind() == Kind.BLOCK) {
+                        // rows are enqueued with raw strings so the game thread stays cheap;
+                        // dictionary ids are resolved here, where cache misses may hit the DB
+                        Dicts d = db.dicts();
+                        blk.setObject(1, v[0]);
+                        blk.setInt(2, d.actorId(c, (String) v[1], (String) v[2]));
+                        blk.setInt(3, d.dimId(c, (String) v[3]));
+                        for (int i = 4; i <= 8; i++) blk.setObject(i, v[i]);
+                        blk.setInt(9, Dicts.actionId((String) v[9]));
+                        blk.setObject(10, d.stateId(c, (String) v[10]));
+                        blk.setObject(11, d.stateId(c, (String) v[11]));
+                        blk.setObject(12, v[12]);
+                        blk.addBatch();
+                        b++;
+                        continue;
+                    }
+                    PreparedStatement ps = r.kind() == Kind.ACTION ? act : ctx;
                     for (int i = 0; i < v.length; i++) ps.setObject(i + 1, v[i]);
                     ps.addBatch();
-                    switch (r.kind()) { case ACTION -> a++; case BLOCK -> b++; case CONTAINER -> x++; }
+                    if (r.kind() == Kind.ACTION) a++; else x++;
                 }
                 if (a > 0) act.executeBatch();
                 if (b > 0) blk.executeBatch();
@@ -150,6 +186,9 @@ public class LogWriter {
                 written.addAndGet(batch.size());
             } catch (SQLException e) {
                 try { c.rollback(); } catch (SQLException ignored) { }
+                // dictionary rows inserted in this transaction rolled back with it;
+                // cached ids pointing at them would orphan every later row
+                db.dicts().clearCaches();
                 throw e;
             } finally {
                 try { c.setAutoCommit(true); } catch (SQLException ignored) { }

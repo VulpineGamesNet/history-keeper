@@ -2,6 +2,7 @@ package com.vulpine.historykeeper.backup;
 
 import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.db.Database;
+import com.vulpine.historykeeper.db.Dicts;
 import com.vulpine.historykeeper.log.CompletableRunner;
 import com.vulpine.historykeeper.util.BlockUtil;
 import com.vulpine.historykeeper.util.NbtUtil;
@@ -53,10 +54,13 @@ public final class RollbackService {
         CompletableRunner.run(() -> {
             List<Change> changes = db.withQuiet(c -> {
                 List<Change> out = new ArrayList<>();
-                String sql = "SELECT id,dimension,x,y,z,action,old_state,new_state,old_nbt FROM " + db.t("blocks") +
-                        " WHERE dimension=? AND ts>=? AND rolled_back=0 AND x BETWEEN ? AND ? AND z BETWEEN ? AND ?" +
-                        (actor == null ? "" : " AND actor=?") +
-                        " ORDER BY ts DESC LIMIT " + (MAX_CHANGES + 1);
+                String sql = "SELECT b.id,b.x,b.y,b.z,b.action,os.state,ns.state,b.old_nbt FROM " + db.t("blocks") + " b" +
+                        " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
+                        " LEFT JOIN " + db.t("states") + " ns ON ns.id=b.new_state_id" +
+                        " WHERE b.dim_id=(SELECT id FROM " + db.t("dims") + " WHERE name=?)" +
+                        " AND b.ts>=? AND b.rolled_back=0 AND b.x BETWEEN ? AND ? AND b.z BETWEEN ? AND ?" +
+                        (actor == null ? "" : " AND b.actor_id=(SELECT id FROM " + db.t("actors") + " WHERE name=?)") +
+                        " ORDER BY b.ts DESC LIMIT " + (MAX_CHANGES + 1);
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     ps.setFetchSize(1024);
                     ps.setString(1, dim);
@@ -66,8 +70,9 @@ public final class RollbackService {
                     if (actor != null) ps.setString(7, actor);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
-                            out.add(new Change(rs.getLong(1), rs.getString(2), rs.getInt(3), rs.getInt(4),
-                                    rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getBytes(9)));
+                            out.add(new Change(rs.getLong(1), dim, rs.getInt(2), rs.getInt(3),
+                                    rs.getInt(4), Dicts.actionName(rs.getInt(5)),
+                                    rs.getString(6), rs.getString(7), rs.getBytes(8)));
                         }
                     }
                 }

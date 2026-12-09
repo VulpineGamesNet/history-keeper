@@ -34,6 +34,45 @@ public final class HistoryKeeperCommand {
     private static final String[] HELP_TOPICS =
             {"inspect", "rollback", "backup", "inventory", "admin"};
 
+    private static final java.util.Set<String> ROOTS = java.util.Set.of("historykeeper", "hk", "hkeeper");
+
+    // ponytail: reflection on a private vanilla field, named as in 1.21.1. 1.21.2 replaced it with a
+    // TickThrottler; on such a version this logs once and the refund is off. Access transformer if
+    // it ever needs to be checked at compile time.
+    private static final java.lang.reflect.Field CHAT_SPAM = chatSpamField();
+
+    private static java.lang.reflect.Field chatSpamField() {
+        try {
+            var f = net.minecraft.server.network.ServerGamePacketListenerImpl.class.getDeclaredField("chatSpamTickCount");
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            HistoryKeeper.LOGGER.warn("[HistoryKeeper] chat spam counter not reachable ({}); rapid clicks on "
+                    + "[Next] can get a non-op kicked for spamming", e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * Pagination, export and help are chat buttons, so every click is a chat command, and vanilla
+     * adds 20 to the sender's spam counter for each (kick above 200, ops exempt, decays by 1 per
+     * *tick*, so slower on a lagging server). A moderator paging through a history was "Kicked for
+     * spamming" after about ten clicks. Hand the 20 back for our own commands, before vanilla adds
+     * it. The root node only parses for a source that passed its permission check, so a player
+     * without access gets no refund, and flooring at 0 means no credit can be banked.
+     * Called from CommandEvent, which fires inside the chat-command handler, before the spam check.
+     */
+    public static void refundSpam(com.mojang.brigadier.ParseResults<CommandSourceStack> parse) {
+        if (CHAT_SPAM == null) return;
+        var nodes = parse.getContext().getNodes();
+        if (nodes.isEmpty() || !ROOTS.contains(nodes.get(0).getNode().getName())) return;
+        ServerPlayer sp = parse.getContext().getSource().getPlayer();
+        if (sp == null) return;
+        try {
+            CHAT_SPAM.setInt(sp.connection, Math.max(0, CHAT_SPAM.getInt(sp.connection) - 20));
+        } catch (IllegalAccessException ignored) { }
+    }
+
     public static void register(CommandDispatcher<CommandSourceStack> d) {
         LiteralArgumentBuilder<CommandSourceStack> root = build("historykeeper");
         var registered = d.register(root);
@@ -109,6 +148,11 @@ public final class HistoryKeeperCommand {
                 .then(Commands.literal("block")
                     .then(Commands.argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> inspectBlock(c.getSource(), BlockPosArgument.getLoadedBlockPos(c, "pos"), 1))
+                        .then(Commands.literal("export").executes(c -> {
+                            Inspector.exportBlock(c.getSource(), c.getSource().getLevel(),
+                                    BlockPosArgument.getLoadedBlockPos(c, "pos"));
+                            return 1;
+                        }))
                         .then(Commands.argument("page", IntegerArgumentType.integer(1))
                             .executes(c -> inspectBlock(c.getSource(), BlockPosArgument.getLoadedBlockPos(c, "pos"),
                                     IntegerArgumentType.getInteger(c, "page"))))))
@@ -120,6 +164,10 @@ public final class HistoryKeeperCommand {
                                     StringArgumentType.getString(c, "target"), 1);
                             return 1;
                         })
+                        .then(Commands.literal("export").executes(c -> {
+                            Inspector.exportPlayer(c.getSource(), StringArgumentType.getString(c, "target"));
+                            return 1;
+                        }))
                         .then(Commands.argument("page", IntegerArgumentType.integer(1))
                             .executes(c -> {
                                 Inspector.showPlayer(c.getSource().getPlayerOrException(),
@@ -144,6 +192,10 @@ public final class HistoryKeeperCommand {
                 .then(Commands.argument("target", StringArgumentType.word())
                     .suggests(HistoryKeeperCommand::suggestPlayers)
                     .executes(c -> openInv(c.getSource(), StringArgumentType.getString(c, "target"), "enderchest"))))
+            .then(Commands.literal("curios")
+                .then(Commands.argument("target", StringArgumentType.word())
+                    .suggests(HistoryKeeperCommand::suggestPlayers)
+                    .executes(c -> openCurios(c.getSource(), StringArgumentType.getString(c, "target")))))
 
             // ---- backups ----
             .then(Commands.literal("backup")
@@ -220,6 +272,8 @@ public final class HistoryKeeperCommand {
                 new Help("/hk inspect block <x> <y> <z> [page]", "History of one block: who broke, placed, or opened it.",
                         "Click the [Next] and [Prev] buttons in chat to page through."),
                 new Help("/hk inspect player <name> [page]", "Everything a player did, newest first.", null),
+                new Help("/hk inspect block|player ... export", "Save that history as a CSV file on the server.",
+                        "Same as the [Export] button. Small exports can also be copied to your clipboard."),
                 new Help("/hk chunk", "Backups and recent builders for the chunk you are standing in.", null),
                 new Help("/hk player <name>", "List that player's stored inventory backups.",
                         "The numbers shown are what you pass to /hk rollback player."));
@@ -244,7 +298,9 @@ public final class HistoryKeeperCommand {
             case "inventory" -> java.util.List.of(
                 new Help("/hk inventory <name>", "Open a player's inventory, online or offline.",
                         "You can edit it; changes are saved when you close the screen."),
-                new Help("/hk enderchest <name>", "Open a player's ender chest, online or offline.", null));
+                new Help("/hk enderchest <name>", "Open a player's ender chest, online or offline.", null),
+                new Help("/hk curios <name>", "Look at a player's Curios slots, online or offline.",
+                        "Read-only. Chat lists which slot holds what. Needs the Curios mod on the server."));
             case "admin" -> java.util.List.of(
                 new Help("/hk status", "Show queue size, rows written, backups, and memory use.", null),
                 new Help("/hk pause", "Stop recording new events.", "Lookups and rollbacks keep working."),
@@ -311,9 +367,22 @@ public final class HistoryKeeperCommand {
                 HistoryKeeper.active() ? ChatFormatting.GREEN : ChatFormatting.RED);
         if (w != null) {
             reply(src, "Queue: " + w.queueSize() + " | written: " + w.writtenCount()
-                    + " | dropped: " + w.droppedCount(), ChatFormatting.GRAY);
+                    + " | dropped: " + w.droppedCount() + " | filtered: " + w.filteredCount(),
+                    ChatFormatting.GRAY);
             reply(src, "Writer threads: " + w.threadCount() + " | last flush: " + w.lastFlushMicros() + "us",
                     ChatFormatting.GRAY);
+            int blacklisted = Config.get().actorBlacklist.size();
+            if (blacklisted > 0) {
+                reply(src, "Actor blacklist: " + blacklisted + " entr" + (blacklisted == 1 ? "y" : "ies")
+                        + " (" + String.join(", ", Config.get().actorBlacklist) + ")", ChatFormatting.GRAY);
+            }
+            int dimBl = Config.get().dimensionBlacklist.size();
+            if (dimBl > 0) {
+                reply(src, "Dimension blacklist: " + dimBl + " entr" + (dimBl == 1 ? "y" : "ies")
+                        + " (" + String.join(", ", Config.get().dimensionBlacklist) + ")", ChatFormatting.GRAY);
+            }
+            String migration = com.vulpine.historykeeper.db.SchemaMigrator.status();
+            if (migration != null) reply(src, migration, ChatFormatting.YELLOW);
         }
         var b = HistoryKeeper.backups();
         if (b != null) {
@@ -358,6 +427,29 @@ public final class HistoryKeeperCommand {
                 }
                 LogWriter.log("admin", viewer.getGameProfile().getName(), viewer.getUUID().toString(), null,
                         0, 0, 0, target, "opened " + kind);
+            });
+            return 1;
+        } catch (Exception e) {
+            reply(src, "This command must be run by a player.", ChatFormatting.RED);
+            return 0;
+        }
+    }
+
+    private static int openCurios(CommandSourceStack src, String target) {
+        try {
+            ServerPlayer viewer = src.getPlayerOrException();
+            resolveAsync(src, target, id -> {
+                List<String> lines = OfflineInventoryView.openCurios(viewer, id, target);
+                if (lines == null) {
+                    reply(src, "No Curios slots found for " + target
+                            + " (Curios is not installed, or nothing is saved for them).", ChatFormatting.RED);
+                    return;
+                }
+                reply(src, "---- Curios of " + target + " ----", ChatFormatting.GOLD);
+                if (lines.isEmpty()) reply(src, "All slots are empty.", ChatFormatting.GRAY);
+                for (String line : lines) reply(src, line, ChatFormatting.GRAY);
+                LogWriter.log("admin", viewer.getGameProfile().getName(), viewer.getUUID().toString(), null,
+                        0, 0, 0, target, "opened curios");
             });
             return 1;
         } catch (Exception e) {
@@ -428,8 +520,11 @@ public final class HistoryKeeperCommand {
                                     + " (" + rs.getString(2) + ")");
                         }
                     }
-                    try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT actor FROM " + db.t("blocks") +
-                            " WHERE dimension=? AND chunk_x=? AND chunk_z=? ORDER BY ts DESC LIMIT 8")) {
+                    try (PreparedStatement ps = c.prepareStatement("SELECT a.name FROM " + db.t("blocks") + " b" +
+                            " JOIN " + db.t("actors") + " a ON a.id=b.actor_id" +
+                            " WHERE b.dim_id=(SELECT id FROM " + db.t("dims") + " WHERE name=?)" +
+                            " AND b.chunk_x=? AND b.chunk_z=?" +
+                            " GROUP BY a.name ORDER BY MAX(b.ts) DESC LIMIT 8")) {
                         ps.setString(1, dim); ps.setInt(2, cx); ps.setInt(3, cz);
                         try (ResultSet rs = ps.executeQuery()) {
                             StringBuilder sb = new StringBuilder("Recent builders: ");

@@ -97,6 +97,92 @@ public final class OfflineInventoryView {
         }
     }
 
+    // ---------- curios ----------
+
+    /**
+     * Read-only look at a player's Curios slots, online or offline.
+     *
+     * Reads the NBT that Curios (9.x on NeoForge) saves as the "curios:inventory" player attachment
+     * instead of calling its API, so History Keeper needs no dependency on it: without the mod, or
+     * for a player who never had slots, the tag is just absent. Layout, checked against live data:
+     * Curios[] -> { Identifier, StacksHandler { Stacks | Cosmetics -> { Size, Items[] { Slot, id, count, .. } } } }
+     *
+     * @return one line per occupied slot (empty = has slots, all empty), or null when there is no
+     *         Curios data for this player
+     */
+    public static java.util.List<String> openCurios(ServerPlayer viewer, UUID targetId, String targetName) {
+        var server = HistoryKeeper.server();
+        if (server == null) return null;
+        ServerPlayer online = server.getPlayerList().getPlayer(targetId);
+        // saveWithoutId includes the attachments, so online and offline share one code path
+        CompoundTag data = online != null ? online.saveWithoutId(new CompoundTag()) : readPlayerData(targetId);
+        if (data == null) return null;
+        CompoundTag attachments = data.getCompound("neoforge:attachments");
+        if (!attachments.contains("curios:inventory", 10)) return null;
+        ListTag types = attachments.getCompound("curios:inventory").getList("Curios", 10);
+
+        HolderLookup.Provider lookup = viewer.registryAccess();
+        SimpleContainer view = new SimpleContainer(54);
+        java.util.List<CurioCell> cells = layoutCurios(types, view.getContainerSize());
+        for (CurioCell c : cells) {
+            if (c.cell() < view.getContainerSize()) view.setItem(c.cell(), NbtUtil.loadStack(c.item(), lookup));
+        }
+        viewer.openMenu(new SimpleMenuProvider((id, inv, p) -> new ReadOnlyChestMenu(id, inv, view),
+                Component.literal(targetName + " - curios (" + (online != null ? "live" : "offline") + ", read-only)")));
+        return cells.stream().map(CurioCell::line).toList();
+    }
+
+    /** One occupied slot: its cell in the chest view (>= viewSize = does not fit), raw item tag, chat line. */
+    public record CurioCell(int cell, CompoundTag item, String line) { }
+
+    /**
+     * Worn slots first, each type keeping its empty cells so positions stay readable; cosmetic
+     * slots after them, occupied ones only (they mirror the worn slots in number, so showing
+     * their empty cells too would not fit a chest).
+     */
+    public static java.util.List<CurioCell> layoutCurios(ListTag types, int viewSize) {
+        java.util.List<CurioCell> out = new java.util.ArrayList<>();
+        int next = 0;
+        for (String part : new String[] {"Stacks", "Cosmetics"}) {
+            boolean worn = part.equals("Stacks");
+            for (int t = 0; t < types.size(); t++) {
+                CompoundTag type = types.getCompound(t);
+                CompoundTag stacks = type.getCompound("StacksHandler").getCompound(part);
+                ListTag items = stacks.getList("Items", 10);
+                int base = next;
+                if (worn) next += Math.max(0, stacks.getInt("Size"));
+                for (int i = 0; i < items.size(); i++) {
+                    CompoundTag item = items.getCompound(i);
+                    int slot = item.getInt("Slot");
+                    // a slot outside its own type's range must not land on another type's cell
+                    int cell = !worn ? next++ : (slot >= 0 && base + slot < next ? base + slot : viewSize);
+                    // id and count come from the raw tag, so an item from a removed mod is still named
+                    out.add(new CurioCell(cell, item, type.getString("Identifier") + "[" + slot + "]"
+                            + (worn ? "" : " (cosmetic)") + ": "
+                            + Math.max(1, item.getInt("count")) + "x " + item.getString("id")
+                            + (cell >= viewSize ? " (not in the chest view)" : "")));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Chest menu for looking only: nothing can be taken, inserted or shift-moved. */
+    public static class ReadOnlyChestMenu extends ChestMenu {
+        public ReadOnlyChestMenu(int id, Inventory playerInv, SimpleContainer container) {
+            super(net.minecraft.world.inventory.MenuType.GENERIC_9x6, id, playerInv, container, 6);
+        }
+
+        @Override
+        public void clicked(int slotId, int button, net.minecraft.world.inventory.ClickType type,
+                            net.minecraft.world.entity.player.Player player) { }
+
+        @Override
+        public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player player, int index) {
+            return ItemStack.EMPTY;
+        }
+    }
+
     private static void openMenu(ServerPlayer viewer, SimpleContainer view, String title, Runnable onClose) {
         MenuProvider provider = new SimpleMenuProvider(
                 (id, inv, p) -> new WatchedChestMenu(id, inv, view, onClose),

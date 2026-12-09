@@ -52,6 +52,22 @@ public final class Config {
     /** Commands containing any of these (case-insensitive) are never stored. */
     public List<String> commandBlacklist = new ArrayList<>(List.of("login", "register", "password", "changepassword"));
 
+    /**
+     * Actors whose actions are never stored, matched on the whole name and case-insensitively.
+     * Meant for the fake players automation mods act through, which can outnumber real player
+     * activity by several orders of magnitude. Empty by default: dropping rows silently is a
+     * footgun, so it is opt-in rather than a hidden behaviour.
+     */
+    public List<String> actorBlacklist = new ArrayList<>();
+
+    /**
+     * Dimensions in which nothing is ever logged, matched on the whole id and
+     * case-insensitively (e.g. "allthemodium:mining"). Meant for disposable mining/resource
+     * dimensions where one quarry session can write tens of millions of rows that answer
+     * no investigative question. Empty by default, same reasoning as actor_blacklist.
+     */
+    public List<String> dimensionBlacklist = new ArrayList<>();
+
     // volatile: writer/backup threads read this while /hk reload swaps it out.
     private static volatile Config INSTANCE = new Config();
     private static Path path;
@@ -120,16 +136,18 @@ public final class Config {
             c.logEntityKills = boolOf(kv, "log_entity_kills", c.logEntityKills);
             c.logExplosions = boolOf(kv, "log_explosions", c.logExplosions);
 
-            String bl = kv.get("command_blacklist");
-            if (bl != null) {
-                bl = bl.replace("[", "").replace("]", "");
-                List<String> out = new ArrayList<>();
-                for (String s : bl.split(",")) {
-                    String t = unquote(s.trim());
-                    if (!t.isEmpty()) out.add(t.toLowerCase(Locale.ROOT));
-                }
-                c.commandBlacklist = out;
+            // command_blacklist is lowercased here because commandAllowed() substring-matches
+            // against an already-lowercased command; actor_blacklist keeps its original case
+            // because actorAllowed() uses equalsIgnoreCase.
+            List<String> cmdBl = listOf(kv, "command_blacklist");
+            if (cmdBl != null) {
+                cmdBl.replaceAll(s -> s.toLowerCase(Locale.ROOT));
+                c.commandBlacklist = cmdBl;
             }
+            List<String> actorBl = listOf(kv, "actor_blacklist");
+            if (actorBl != null) c.actorBlacklist = actorBl;
+            List<String> dimBl = listOf(kv, "dimension_blacklist");
+            if (dimBl != null) c.dimensionBlacklist = dimBl;
         } catch (IOException e) {
             HistoryKeeper.LOGGER.error("[HistoryKeeper] Could not read config, using defaults", e);
         }
@@ -140,6 +158,44 @@ public final class Config {
         String lc = command.toLowerCase(Locale.ROOT);
         for (String b : commandBlacklist) if (lc.contains(b)) return false;
         return true;
+    }
+
+    /**
+     * Whole-name match, unlike {@link #commandAllowed} which is a substring test. A substring
+     * rule here would be actively dangerous: blacklisting "Fox" would silently stop logging
+     * "Foxy" too, and the loss would be invisible until someone needed the history.
+     */
+    public boolean actorAllowed(String actor) {
+        if (actor == null || actorBlacklist.isEmpty()) return true;
+        for (String b : actorBlacklist) if (b.equalsIgnoreCase(actor)) return false;
+        return true;
+    }
+
+    /** Whole-id match, case-insensitive, same reasoning as {@link #actorAllowed}. */
+    public boolean dimensionAllowed(String dimension) {
+        if (dimension == null || dimensionBlacklist.isEmpty()) return true;
+        for (String b : dimensionBlacklist) if (b.equalsIgnoreCase(dimension)) return false;
+        return true;
+    }
+
+    /**
+     * Parses `key = ["a", "b"]`. Returns null when the key is absent, so the default survives.
+     * Strips only the list's own enclosing brackets - a blanket replace("[","") would eat the
+     * brackets inside a value, and fake player names like "[JustDiresFakePlayer]" are exactly
+     * that shape, so they would silently never match. Values may not contain a comma.
+     */
+    private static List<String> listOf(Map<String, String> kv, String key) {
+        String raw = kv.get(key);
+        if (raw == null) return null;
+        raw = raw.trim();
+        if (raw.startsWith("[")) raw = raw.substring(1);
+        if (raw.endsWith("]")) raw = raw.substring(0, raw.length() - 1);
+        List<String> out = new ArrayList<>();
+        for (String s : raw.split(",")) {
+            String t = unquote(s.trim());
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
     }
 
     private static String unquote(String v) {
@@ -211,6 +267,19 @@ public final class Config {
             log_entity_kills = true
             log_explosions = true
             command_blacklist = ["login", "register", "password", "changepassword"]
+            # Actors never logged, matched on the whole name, case-insensitively. Automation
+            # mods act through fake players that can produce orders of magnitude more block
+            # activity than every real player combined, and none of it is grief. Empty by
+            # default so nothing is dropped without being asked for. Common entries:
+            #   ["[JustDiresFakePlayer]", "rftools_builder", "[Minecraft]", "fakeplayer"]
+            # Check /hk status - filtered counts what this rule discarded.
+            actor_blacklist = []
+            # Dimensions never logged, matched on the whole id, case-insensitively. Meant
+            # for disposable mining/resource dimensions where quarries write millions of
+            # rows with no investigative value, e.g.:
+            #   ["allthemodium:mining", "mining_dimension:mining"]
+            # Filtered rows count into /hk status "filtered" like actor_blacklist.
+            dimension_blacklist = []
             """;
     }
 }

@@ -22,6 +22,8 @@ public class Database implements AutoCloseable {
     private final Deque<Connection> pool = new ArrayDeque<>();
     private final List<Connection> all = new ArrayList<>();
     private final boolean mysql;
+    private final Dicts dicts = new Dicts(this);
+    private boolean mariadb;
     private String url;
     private java.sql.Driver driver;
     private volatile boolean closed = false;
@@ -33,6 +35,9 @@ public class Database implements AutoCloseable {
     }
 
     public boolean isMysql() { return mysql; }
+    /** True when the mysql-type server actually is MariaDB - gates MariaDB-only DDL. */
+    public boolean isMariadb() { return mariadb; }
+    public Dicts dicts() { return dicts; }
     public String prefix() { return config.tablePrefix; }
     public String t(String name) { return config.tablePrefix + name; }
 
@@ -65,7 +70,16 @@ public class Database implements AutoCloseable {
             all.add(c);
             pool.add(c);
         }
+        if (mysql) {
+            mariadb = with(c -> {
+                try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT VERSION()")) {
+                    return rs.next() && rs.getString(1).toLowerCase().contains("mariadb");
+                }
+            });
+        }
+        boolean legacy = SchemaMigrator.prepare(this);
         Schema.create(this);
+        SchemaMigrator.startIfNeeded(this, legacy);
     }
 
     private Connection open() throws SQLException {

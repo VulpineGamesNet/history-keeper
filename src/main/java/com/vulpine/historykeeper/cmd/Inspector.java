@@ -2,9 +2,11 @@ package com.vulpine.historykeeper.cmd;
 
 import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.db.Database;
+import com.vulpine.historykeeper.db.Dicts;
 import com.vulpine.historykeeper.log.CompletableRunner;
 import com.vulpine.historykeeper.util.BlockUtil;
 import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -14,6 +16,9 @@ import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
@@ -22,9 +27,17 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Inspector mode plus paginated chat output for block and player history. */
+/** Inspector mode plus paginated chat output and CSV export for block and player history. */
 public final class Inspector {
     public static final int PAGE_SIZE = 8;
+    /** Per source table, like the on-screen limits. Bounds memory and file size on a huge history. */
+    private static final int EXPORT_LIMIT = 5000;
+    /**
+     * A click event travels as one NBT string, which holds at most 65535 bytes of modified UTF-8;
+     * going over fails the packet encode and disconnects the player. Modified UTF-8 is never more
+     * than 1.5x plain UTF-8, so this stays clear of it.
+     */
+    private static final int COPY_MAX_BYTES = 32_000;
     private static final Set<UUID> INSPECTING = ConcurrentHashMap.newKeySet();
 
     public static boolean isInspecting(ServerPlayer sp) { return INSPECTING.contains(sp.getUUID()); }
@@ -48,53 +61,69 @@ public final class Inspector {
         String dim = BlockUtil.dimKey(level);
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
 
-        CompletableRunner.run(() -> {
-            List<Entry> rows = new ArrayList<>();
-            db.withQuiet(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT ts,actor,action,old_state,new_state,rolled_back FROM " + db.t("blocks") +
-                        " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT 200")) {
-                    ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            String act = rs.getString(3);
-                            String which = "place".equals(act) ? rs.getString(5) : rs.getString(4);
-                            rows.add(new Entry(rs.getLong(1), rs.getString(2),
-                                    act + (rs.getInt(6) == 1 ? " (rolled back)" : ""),
-                                    BlockUtil.displayName(which)));
-                        }
-                    }
-                }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT ts,actor,item,amount FROM " + db.t("container_tx") +
-                        " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT 200")) {
-                    ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            int amt = rs.getInt(4);
-                            rows.add(new Entry(rs.getLong(1), rs.getString(2),
-                                    amt < 0 ? "took" : "put", Math.abs(amt) + "x " + rs.getString(3)));
-                        }
-                    }
-                }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT ts,actor,category,detail FROM " + db.t("actions") +
-                        " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT 200")) {
-                    ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            rows.add(new Entry(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)));
-                        }
-                    }
-                }
-                return null;
-            }, null);
+        CompletableRunner.run(() -> send(viewer, "Block " + x + ", " + y + ", " + z,
+                blockRows(db, dim, x, y, z, 200), page, "/hk inspect block " + x + " " + y + " " + z));
+    }
 
-            rows.sort((a, b) -> Long.compare(b.ts(), a.ts()));
-            String header = "Block " + x + ", " + y + ", " + z;
-            String cmd = "/hk inspect block " + x + " " + y + " " + z;
-            send(viewer, header, rows, page, cmd);
-        });
+    public static void exportBlock(CommandSourceStack src, ServerLevel level, BlockPos pos) {
+        Database db = HistoryKeeper.db();
+        if (db == null) { src.sendFailure(err("Database is not available.")); return; }
+        String dim = BlockUtil.dimKey(level);
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+
+        CompletableRunner.run(() -> export(src, "block_" + x + "_" + y + "_" + z,
+                blockRows(db, dim, x, y, z, EXPORT_LIMIT)));
+    }
+
+    /** Newest first. limit applies to each source table, so up to 3x limit rows come back. */
+    private static List<Entry> blockRows(Database db, String dim, int x, int y, int z, int limit) {
+        List<Entry> rows = new ArrayList<>();
+        db.withQuiet(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT b.ts,a.name,b.action,os.state,ns.state,b.rolled_back FROM " + db.t("blocks") + " b" +
+                    " JOIN " + db.t("actors") + " a ON a.id=b.actor_id" +
+                    " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
+                    " LEFT JOIN " + db.t("states") + " ns ON ns.id=b.new_state_id" +
+                    " WHERE b.dim_id=(SELECT id FROM " + db.t("dims") + " WHERE name=?)" +
+                    " AND b.x=? AND b.y=? AND b.z=? ORDER BY b.ts DESC LIMIT " + limit)) {
+                ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String act = Dicts.actionName(rs.getInt(3));
+                        String which = "place".equals(act) ? rs.getString(5) : rs.getString(4);
+                        rows.add(new Entry(rs.getLong(1), rs.getString(2),
+                                act + (rs.getInt(6) == 1 ? " (rolled back)" : ""),
+                                BlockUtil.displayName(which)));
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT ts,actor,item,amount FROM " + db.t("container_tx") +
+                    " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT " + limit)) {
+                ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        int amt = rs.getInt(4);
+                        rows.add(new Entry(rs.getLong(1), rs.getString(2),
+                                amt < 0 ? "took" : "put", Math.abs(amt) + "x " + rs.getString(3)));
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT ts,actor,category,detail FROM " + db.t("actions") +
+                    " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT " + limit)) {
+                ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        rows.add(new Entry(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)));
+                    }
+                }
+            }
+            return null;
+        }, null);
+
+        rows.sort((a, b) -> Long.compare(b.ts(), a.ts()));
+        return rows;
     }
 
     // ---------- player history ----------
@@ -103,41 +132,55 @@ public final class Inspector {
         Database db = HistoryKeeper.db();
         if (db == null) { viewer.sendSystemMessage(err("Database is not available.")); return; }
 
-        CompletableRunner.run(() -> {
-            List<Entry> rows = new ArrayList<>();
-            db.withQuiet(c -> {
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT ts,action,dimension,x,y,z,old_state,new_state FROM " + db.t("blocks") +
-                        " WHERE actor=? ORDER BY ts DESC LIMIT 300")) {
-                    ps.setString(1, targetName);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            String act = rs.getString(2);
-                            String which = "place".equals(act) ? rs.getString(8) : rs.getString(7);
-                            rows.add(new Entry(rs.getLong(1), targetName, act,
-                                    BlockUtil.displayName(which) + " @ " + rs.getInt(4) + "," + rs.getInt(5) + "," + rs.getInt(6)));
-                        }
-                    }
-                }
-                try (PreparedStatement ps = c.prepareStatement(
-                        "SELECT ts,category,detail,target,x,y,z FROM " + db.t("actions") +
-                        " WHERE actor=? ORDER BY ts DESC LIMIT 300")) {
-                    ps.setString(1, targetName);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        while (rs.next()) {
-                            String detail = rs.getString(3);
-                            String target = rs.getString(4);
-                            rows.add(new Entry(rs.getLong(1), targetName, rs.getString(2),
-                                    (target != null ? target + " " : "") + (detail == null ? "" : detail)));
-                        }
-                    }
-                }
-                return null;
-            }, null);
+        CompletableRunner.run(() -> send(viewer, "History of " + targetName,
+                playerRows(db, targetName, 300), page, "/hk inspect player " + targetName));
+    }
 
-            rows.sort((a, b) -> Long.compare(b.ts(), a.ts()));
-            send(viewer, "History of " + targetName, rows, page, "/hk inspect player " + targetName);
-        });
+    public static void exportPlayer(CommandSourceStack src, String targetName) {
+        Database db = HistoryKeeper.db();
+        if (db == null) { src.sendFailure(err("Database is not available.")); return; }
+
+        CompletableRunner.run(() -> export(src, "player_" + targetName, playerRows(db, targetName, EXPORT_LIMIT)));
+    }
+
+    /** Newest first. limit applies to each source table, so up to 2x limit rows come back. */
+    private static List<Entry> playerRows(Database db, String targetName, int limit) {
+        List<Entry> rows = new ArrayList<>();
+        db.withQuiet(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT b.ts,b.action,b.x,b.y,b.z,os.state,ns.state FROM " + db.t("blocks") + " b" +
+                    " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
+                    " LEFT JOIN " + db.t("states") + " ns ON ns.id=b.new_state_id" +
+                    " WHERE b.actor_id=(SELECT id FROM " + db.t("actors") + " WHERE name=?)" +
+                    " ORDER BY b.ts DESC LIMIT " + limit)) {
+                ps.setString(1, targetName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String act = Dicts.actionName(rs.getInt(2));
+                        String which = "place".equals(act) ? rs.getString(7) : rs.getString(6);
+                        rows.add(new Entry(rs.getLong(1), targetName, act,
+                                BlockUtil.displayName(which) + " @ " + rs.getInt(3) + "," + rs.getInt(4) + "," + rs.getInt(5)));
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT ts,category,detail,target,x,y,z FROM " + db.t("actions") +
+                    " WHERE actor=? ORDER BY ts DESC LIMIT " + limit)) {
+                ps.setString(1, targetName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String detail = rs.getString(3);
+                        String target = rs.getString(4);
+                        rows.add(new Entry(rs.getLong(1), targetName, rs.getString(2),
+                                (target != null ? target + " " : "") + (detail == null ? "" : detail)));
+                    }
+                }
+            }
+            return null;
+        }, null);
+
+        rows.sort((a, b) -> Long.compare(b.ts(), a.ts()));
+        return rows;
     }
 
     // ---------- rendering ----------
@@ -166,11 +209,62 @@ public final class Inspector {
                                 Component.literal(time(e.ts()))))));
             }
             MutableComponent nav = Component.literal("");
-            if (p > 1) nav.append(button("<< Prev", pageCmd + " " + (p - 1)));
-            if (p > 1 && p < pages) nav.append(Component.literal("  "));
-            if (p < pages) nav.append(button("Next >>", pageCmd + " " + (p + 1)));
-            if (pages > 1) viewer.sendSystemMessage(nav);
+            if (p > 1) nav.append(button("<< Prev", pageCmd + " " + (p - 1))).append("  ");
+            if (p < pages) nav.append(button("Next >>", pageCmd + " " + (p + 1))).append("  ");
+            nav.append(button("Export", pageCmd + " export"));
+            viewer.sendSystemMessage(nav);
         });
+    }
+
+    // ---------- export ----------
+
+    private static void export(CommandSourceStack src, String name, List<Entry> rows) {
+        var server = HistoryKeeper.server();
+        if (server == null) return;
+        if (rows.isEmpty()) {
+            server.execute(() -> src.sendFailure(Component.literal("No records found.")));
+            return;
+        }
+        StringBuilder sb = new StringBuilder("time_utc,actor,action,detail\n");
+        for (Entry e : rows) {
+            sb.append(java.time.Instant.ofEpochMilli(e.ts())).append(',').append(csv(e.actor())).append(',')
+                    .append(csv(e.action())).append(',').append(csv(e.detail())).append('\n');
+        }
+        String text = sb.toString();
+        // name carries a player-typed argument; keep it a plain file name inside exports/
+        String file = name.replaceAll("[^A-Za-z0-9_-]", "_") + "-" + java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".csv";
+        try {
+            Path dir = server.getServerDirectory().resolve("historykeeper").resolve("exports");
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve(file), text);
+        } catch (Exception ex) {
+            HistoryKeeper.LOGGER.error("[HistoryKeeper] export to {} failed", file, ex);
+            server.execute(() -> src.sendFailure(Component.literal("Export failed; see the server log.")));
+            return;
+        }
+        MutableComponent msg = Component.literal("Exported " + rows.size() + " records to historykeeper/exports/" + file)
+                .withStyle(ChatFormatting.GREEN);
+        if (text.getBytes(StandardCharsets.UTF_8).length <= COPY_MAX_BYTES) {
+            msg.append(" ").append(Component.literal("[Copy]").withStyle(Style.EMPTY
+                    .withColor(ChatFormatting.AQUA)
+                    .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, text))
+                    .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal("Copy the CSV to your clipboard")))));
+        } else {
+            msg.append(Component.literal(" (too large to copy from chat, use the file)").withStyle(ChatFormatting.GRAY));
+        }
+        server.execute(() -> src.sendSuccess(() -> msg, false));
+    }
+
+    /**
+     * One CSV field. detail holds player-typed chat and commands, and the file gets opened in a
+     * spreadsheet, so a leading = + - @ is defused with an apostrophe (formula injection).
+     */
+    public static String csv(String s) {
+        if (s == null || s.isEmpty()) return "";
+        if ("=+-@".indexOf(s.charAt(0)) >= 0) s = "'" + s;
+        if (s.indexOf(',') < 0 && s.indexOf('"') < 0 && s.indexOf('\n') < 0 && s.indexOf('\r') < 0) return s;
+        return '"' + s.replace("\"", "\"\"") + '"';
     }
 
     private static MutableComponent button(String label, String command) {
