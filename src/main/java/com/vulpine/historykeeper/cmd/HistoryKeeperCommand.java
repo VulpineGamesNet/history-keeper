@@ -381,6 +381,8 @@ public final class HistoryKeeperCommand {
                 reply(src, "Dimension blacklist: " + dimBl + " entr" + (dimBl == 1 ? "y" : "ies")
                         + " (" + String.join(", ", Config.get().dimensionBlacklist) + ")", ChatFormatting.GRAY);
             }
+            var breaks = Config.get().dimensionBreakBlacklist;
+            if (!breaks.isEmpty()) reply(src, "Machine and explosion breaks not recorded in: " + String.join(", ", breaks), ChatFormatting.GRAY);
             String migration = com.vulpine.historykeeper.db.SchemaMigrator.status();
             if (migration != null) reply(src, migration, ChatFormatting.YELLOW);
         }

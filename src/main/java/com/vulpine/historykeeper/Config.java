@@ -37,6 +37,8 @@ public final class Config {
     public boolean logBlockPlace = true;
     public boolean logInteractions = true;
     public boolean logContainers = true;
+    /** Items hoppers take from players, pick up after them, or push into containers. */
+    public boolean logHoppers = true;
     public boolean logChat = true;
     public boolean logCommands = true;
     public boolean logConsoleCommands = true;
@@ -67,6 +69,13 @@ public final class Config {
      * no investigative question. Empty by default, same reasoning as actor_blacklist.
      */
     public List<String> dimensionBlacklist = new ArrayList<>();
+
+    /**
+     * Dimensions in which only blocks broken by machines and explosions are dropped. This is what
+     * a quarry dimension wants: the millions of stone rows go, while placements, blocks broken by
+     * hand, containers, hoppers and any broken block that held data (chests, machines) stay.
+     */
+    public List<String> dimensionBreakBlacklist = new ArrayList<>();
 
     // volatile: writer/backup threads read this while /hk reload swaps it out.
     private static volatile Config INSTANCE = new Config();
@@ -124,6 +133,7 @@ public final class Config {
             c.logBlockPlace = boolOf(kv, "log_block_place", c.logBlockPlace);
             c.logInteractions = boolOf(kv, "log_interactions", c.logInteractions);
             c.logContainers = boolOf(kv, "log_containers", c.logContainers);
+            c.logHoppers = boolOf(kv, "log_hoppers", c.logHoppers);
             c.logChat = boolOf(kv, "log_chat", c.logChat);
             c.logCommands = boolOf(kv, "log_commands", c.logCommands);
             c.logConsoleCommands = boolOf(kv, "log_console_commands", c.logConsoleCommands);
@@ -148,6 +158,8 @@ public final class Config {
             if (actorBl != null) c.actorBlacklist = actorBl;
             List<String> dimBl = listOf(kv, "dimension_blacklist");
             if (dimBl != null) c.dimensionBlacklist = dimBl;
+            List<String> breakBl = listOf(kv, "dimension_break_blacklist");
+            if (breakBl != null) c.dimensionBreakBlacklist = breakBl;
         } catch (IOException e) {
             HistoryKeeper.LOGGER.error("[HistoryKeeper] Could not read config, using defaults", e);
         }
@@ -175,6 +187,12 @@ public final class Config {
     public boolean dimensionAllowed(String dimension) {
         if (dimension == null || dimensionBlacklist.isEmpty()) return true;
         for (String b : dimensionBlacklist) if (b.equalsIgnoreCase(dimension)) return false;
+        return true;
+    }
+
+    /** False where machine breaks are dropped, see {@link #dimensionBreakBlacklist}. */
+    public boolean breaksAllowed(String dimension) {
+        for (String b : dimensionBreakBlacklist) if (b.equalsIgnoreCase(dimension)) return false;
         return true;
     }
 
@@ -255,6 +273,9 @@ public final class Config {
             log_block_place = true
             log_interactions = true
             log_containers = true
+            # items hoppers take from players, pick up after them, or push into containers.
+            # Summed per hopper and item, so a busy hopper writes about one row per 10 minutes.
+            log_hoppers = true
             log_chat = true
             log_commands = true
             log_console_commands = true
@@ -280,6 +301,10 @@ public final class Config {
             #   ["allthemodium:mining", "mining_dimension:mining"]
             # Filtered rows count into /hk status "filtered" like actor_blacklist.
             dimension_blacklist = []
+            # Softer variant, usually the better one for quarry dimensions: drops only blocks
+            # broken by quarries, other machines and explosions there. Placements, blocks broken
+            # by hand, containers, hoppers and broken chests or machines are still recorded.
+            dimension_break_blacklist = []
             """;
     }
 }

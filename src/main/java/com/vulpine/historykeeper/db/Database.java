@@ -137,8 +137,20 @@ public class Database implements AutoCloseable {
                 }
             }
             Connection c = pool.poll();
+            // MySQL closes idle connections on its side; only a ping shows it
+            if (c != null && mysql && !c.isValid(2)) {
+                try { c.close(); } catch (SQLException ignored) { }
+                all.remove(c);
+            }
             if (c == null || c.isClosed()) {
-                c = open();
+                try {
+                    c = open();
+                } catch (SQLException e) {
+                    // keep the slot, or an outage would shrink the pool until nothing is left
+                    if (c != null) pool.add(c);
+                    pool.notify();
+                    throw e;
+                }
                 all.add(c);
             }
             return c;
@@ -153,12 +165,28 @@ public class Database implements AutoCloseable {
         }
     }
 
+    /**
+     * Closes a connection the server has dropped, so that {@link #borrow()} replaces it. Without
+     * this it goes back to the pool looking open and fails whoever borrows it next.
+     */
+    void discardIfDead(Connection c) {
+        if (c == null) return;
+        try {
+            if (c.isValid(2)) return;
+        } catch (SQLException ignored) { }
+        try { c.close(); } catch (SQLException ignored) { }
+        synchronized (pool) { all.remove(c); }
+    }
+
     public interface SqlWork<T> { T run(Connection c) throws SQLException; }
 
     public <T> T with(SqlWork<T> work) throws SQLException {
         Connection c = borrow();
         try {
             return work.run(c);
+        } catch (SQLException e) {
+            discardIfDead(c);
+            throw e;
         } finally {
             release(c);
         }

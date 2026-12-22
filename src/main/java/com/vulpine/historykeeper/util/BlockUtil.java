@@ -20,6 +20,10 @@ public final class BlockUtil {
         return level.dimension().location().toString();
     }
 
+    public static String itemKey(net.minecraft.world.item.ItemStack st) {
+        return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(st.getItem()).toString();
+    }
+
     /** Vanilla NBT block state form, e.g. {Name:"minecraft:chest",Properties:{facing:"north"}} */
     public static String serialize(BlockState state) {
         if (state == null) return null;

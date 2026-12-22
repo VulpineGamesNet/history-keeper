@@ -65,6 +65,7 @@ public class HistoryKeeper {
     @net.neoforged.bus.api.SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
         LogWriter.log("server_events", "SERVER", "stop", null);
+        com.vulpine.historykeeper.log.HopperLog.flush(true);
         if (backups != null) backups.shutdown();
         if (writer != null) writer.shutdown();
         if (database != null) database.close();

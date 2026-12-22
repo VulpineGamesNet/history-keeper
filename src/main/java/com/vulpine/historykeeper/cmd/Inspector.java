@@ -1,9 +1,12 @@
 package com.vulpine.historykeeper.cmd;
 
+import com.vulpine.historykeeper.Config;
 import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.db.Database;
 import com.vulpine.historykeeper.db.Dicts;
 import com.vulpine.historykeeper.log.CompletableRunner;
+import com.vulpine.historykeeper.log.ContainerTracker;
+import com.vulpine.historykeeper.log.HopperLog;
 import com.vulpine.historykeeper.util.BlockUtil;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
@@ -15,12 +18,15 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.state.properties.ChestType;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -61,8 +67,23 @@ public final class Inspector {
         String dim = BlockUtil.dimKey(level);
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
 
-        CompletableRunner.run(() -> send(viewer, "Block " + x + ", " + y + ", " + z,
-                blockRows(db, dim, x, y, z, 200), page, "/hk inspect block " + x + " " + y + " " + z));
+        BlockPos other = otherHalf(level, pos);
+        List<Entry> pending = new ArrayList<>();
+        HopperLog.pending(dim, pos, other, (ts, actor, item, n, by) -> pending.add(containerEntry(ts, actor, item, n, by)));
+        CompletableRunner.run(() -> {
+            List<Entry> rows;
+            String empty = null;
+            try {
+                rows = blockRows(db, dim, pos, other, 200, pending);
+                if (rows.isEmpty()) empty = whyEmpty(db, dim);
+            } catch (SQLException e) {
+                HistoryKeeper.LOGGER.error("[HistoryKeeper] block lookup failed", e);
+                onServer(() -> viewer.sendSystemMessage(err("Lookup failed; see the server log.")));
+                return;
+            }
+            send(viewer, "Block " + x + ", " + y + ", " + z, rows, page,
+                    "/hk inspect block " + x + " " + y + " " + z, empty);
+        });
     }
 
     public static void exportBlock(CommandSourceStack src, ServerLevel level, BlockPos pos) {
@@ -71,14 +92,67 @@ public final class Inspector {
         String dim = BlockUtil.dimKey(level);
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
 
-        CompletableRunner.run(() -> export(src, "block_" + x + "_" + y + "_" + z,
-                blockRows(db, dim, x, y, z, EXPORT_LIMIT)));
+        BlockPos other = otherHalf(level, pos);
+        List<Entry> pending = new ArrayList<>();
+        HopperLog.pending(dim, pos, other, (ts, actor, item, n, by) -> pending.add(containerEntry(ts, actor, item, n, by)));
+        CompletableRunner.run(() -> {
+            try {
+                export(src, "block_" + x + "_" + y + "_" + z, blockRows(db, dim, pos, other, EXPORT_LIMIT, pending));
+            } catch (SQLException e) {
+                HistoryKeeper.LOGGER.error("[HistoryKeeper] block lookup failed", e);
+                onServer(() -> src.sendFailure(err("Lookup failed; see the server log.")));
+            }
+        });
     }
 
-    /** Newest first. limit applies to each source table, so up to 3x limit rows come back. */
-    private static List<Entry> blockRows(Database db, String dim, int x, int y, int z, int limit) {
-        List<Entry> rows = new ArrayList<>();
-        db.withQuiet(c -> {
+    private static void onServer(Runnable r) {
+        var server = HistoryKeeper.server();
+        if (server != null) server.execute(r);
+    }
+
+    /** The other half of a double chest, or pos itself. Container rows sit on only one of the two. */
+    private static BlockPos otherHalf(ServerLevel level, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        return state.getBlock() instanceof ChestBlock && state.hasProperty(ChestBlock.TYPE)
+                && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+                ? pos.relative(ChestBlock.getConnectedDirection(state)) : pos;
+    }
+
+    /** An empty history does not mean nothing happened, so say what is not on record. */
+    private static String whyEmpty(Database db, String dim) throws SQLException {
+        if (!Config.get().dimensionAllowed(dim)) {
+            return "No records found. Nothing is recorded in " + dim + " (dimension_blacklist).";
+        }
+        Long oldest = db.with(c -> {
+            try (PreparedStatement ps = c.prepareStatement("SELECT MIN(ts) FROM " + db.t("blocks"));
+                 ResultSet rs = ps.executeQuery()) {
+                long ts = rs.next() ? rs.getLong(1) : 0;
+                return ts == 0 ? null : ts;
+            }
+        });
+        return "No records found." + (oldest == null ? "" : " History goes back to " + time(oldest) + ".")
+                + (Config.get().breaksAllowed(dim) ? "" : " Blocks broken by quarries are not recorded in this dimension.");
+    }
+
+    private static Entry containerEntry(long ts, String actor, String item, int amount, String container) {
+        String what = Math.abs(amount) + "x " + item;
+        String by = container == null ? "" : container;
+        if (by.startsWith(HopperLog.FROM_PLAYER)) return new Entry(ts, actor, "lost to hopper", what);
+        if (by.startsWith(HopperLog.TO_PLAYER)) return new Entry(ts, actor, "got from hopper", what);
+        if (by.startsWith(HopperLog.PICKED_UP)) return new Entry(ts, actor, "dropped, hopper took", what);
+        return new Entry(ts, actor, amount < 0 ? "took" : "put", what);
+    }
+
+    /**
+     * Newest first. limit applies to each source table, so up to 3x limit rows come back. Only
+     * things that happened to the block: chat, commands, sessions, drops and the like are stored
+     * with the player's position and belong to the player history.
+     */
+    private static List<Entry> blockRows(Database db, String dim, BlockPos pos, BlockPos other, int limit,
+                                         List<Entry> pending) throws SQLException {
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        List<Entry> rows = new ArrayList<>(pending);
+        db.with(c -> {
             try (PreparedStatement ps = c.prepareStatement(
                     "SELECT b.ts,a.name,b.action,os.state,ns.state,b.rolled_back FROM " + db.t("blocks") + " b" +
                     " JOIN " + db.t("actors") + " a ON a.id=b.actor_id" +
@@ -98,21 +172,25 @@ public final class Inspector {
                 }
             }
             try (PreparedStatement ps = c.prepareStatement(
-                    "SELECT ts,actor,item,amount FROM " + db.t("container_tx") +
-                    " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT " + limit)) {
-                ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
+                    "SELECT ts,actor,item,amount,container FROM " + db.t("container_tx") +
+                    " WHERE dimension=? AND y=? AND ((x=? AND z=?) OR (x=? AND z=?))" +
+                    " AND (container IS NULL OR container NOT LIKE '" + ContainerTracker.NO_BLOCK + "%')" +
+                    " ORDER BY ts DESC LIMIT " + limit)) {
+                bindHalves(ps, dim, pos, other);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        int amt = rs.getInt(4);
-                        rows.add(new Entry(rs.getLong(1), rs.getString(2),
-                                amt < 0 ? "took" : "put", Math.abs(amt) + "x " + rs.getString(3)));
+                        rows.add(containerEntry(rs.getLong(1), rs.getString(2), rs.getString(3),
+                                rs.getInt(4), rs.getString(5)));
                     }
                 }
             }
             try (PreparedStatement ps = c.prepareStatement(
                     "SELECT ts,actor,category,detail FROM " + db.t("actions") +
-                    " WHERE dimension=? AND x=? AND y=? AND z=? ORDER BY ts DESC LIMIT " + limit)) {
-                ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
+                    " WHERE dimension=? AND y=? AND ((x=? AND z=?) OR (x=? AND z=?))" +
+                    " AND category IN ('containers','interactions','explosions')" +
+                    " AND (target IS NULL OR target NOT LIKE '" + ContainerTracker.NO_BLOCK + "%')" +
+                    " ORDER BY ts DESC LIMIT " + limit)) {
+                bindHalves(ps, dim, pos, other);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         rows.add(new Entry(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4)));
@@ -120,10 +198,17 @@ public final class Inspector {
                 }
             }
             return null;
-        }, null);
+        });
 
         rows.sort((a, b) -> Long.compare(b.ts(), a.ts()));
         return rows;
+    }
+
+    private static void bindHalves(PreparedStatement ps, String dim, BlockPos pos, BlockPos other) throws SQLException {
+        ps.setString(1, dim);
+        ps.setInt(2, pos.getY());
+        ps.setInt(3, pos.getX()); ps.setInt(4, pos.getZ());
+        ps.setInt(5, other.getX()); ps.setInt(6, other.getZ());
     }
 
     // ---------- player history ----------
@@ -133,7 +218,7 @@ public final class Inspector {
         if (db == null) { viewer.sendSystemMessage(err("Database is not available.")); return; }
 
         CompletableRunner.run(() -> send(viewer, "History of " + targetName,
-                playerRows(db, targetName, 300), page, "/hk inspect player " + targetName));
+                playerRows(db, targetName, 300), page, "/hk inspect player " + targetName, null));
     }
 
     public static void exportPlayer(CommandSourceStack src, String targetName) {
@@ -164,6 +249,18 @@ public final class Inspector {
                 }
             }
             try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT ts,item,amount,container,x,y,z FROM " + db.t("container_tx") +
+                    " WHERE actor=? ORDER BY ts DESC LIMIT " + limit)) {
+                ps.setString(1, targetName);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Entry e = containerEntry(rs.getLong(1), targetName, rs.getString(2), rs.getInt(3), rs.getString(4));
+                        rows.add(new Entry(e.ts(), e.actor(), e.action(),
+                                e.detail() + " @ " + rs.getInt(5) + "," + rs.getInt(6) + "," + rs.getInt(7)));
+                    }
+                }
+            }
+            try (PreparedStatement ps = c.prepareStatement(
                     "SELECT ts,category,detail,target,x,y,z FROM " + db.t("actions") +
                     " WHERE actor=? ORDER BY ts DESC LIMIT " + limit)) {
                 ps.setString(1, targetName);
@@ -185,7 +282,7 @@ public final class Inspector {
 
     // ---------- rendering ----------
 
-    private static void send(ServerPlayer viewer, String header, List<Entry> rows, int page, String pageCmd) {
+    private static void send(ServerPlayer viewer, String header, List<Entry> rows, int page, String pageCmd, String empty) {
         var server = HistoryKeeper.server();
         if (server == null) return;
         server.execute(() -> {
@@ -195,7 +292,8 @@ public final class Inspector {
                     .append(Component.literal(header).withStyle(ChatFormatting.GOLD))
                     .append(Component.literal(" (page " + p + "/" + pages + ") ----").withStyle(ChatFormatting.DARK_GRAY)));
             if (rows.isEmpty()) {
-                viewer.sendSystemMessage(Component.literal("No records found.").withStyle(ChatFormatting.GRAY));
+                viewer.sendSystemMessage(Component.literal(empty == null ? "No records found." : empty)
+                        .withStyle(ChatFormatting.GRAY));
                 return;
             }
             int from = (p - 1) * PAGE_SIZE;

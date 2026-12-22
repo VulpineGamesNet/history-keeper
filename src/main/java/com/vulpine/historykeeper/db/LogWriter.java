@@ -97,6 +97,20 @@ public class LogWriter {
         }));
     }
 
+    /**
+     * A block destroyed by a machine or an explosion. In dimension_break_blacklist dimensions only
+     * blocks that hold data (oldNbt is set: chests, machines) are recorded.
+     */
+    public static void logBulkBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
+                                    String action, String oldState, byte[] oldNbt) {
+        if (oldNbt == null && !Config.get().breaksAllowed(dimension)) {
+            LogWriter w = ready(actor, dimension);
+            if (w != null) w.filtered.incrementAndGet();
+            return;
+        }
+        logBlock(actor, actorUuid, dimension, x, y, z, action, oldState, null, oldNbt);
+    }
+
     public static void logBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
                                 String action, String oldState, String newState, byte[] oldNbt) {
         LogWriter w = ready(actor, dimension);
@@ -109,10 +123,15 @@ public class LogWriter {
 
     public static void logContainer(String actor, String actorUuid, String dimension, int x, int y, int z,
                                     String item, int amount, String container) {
+        logContainerAt(System.currentTimeMillis(), actor, actorUuid, dimension, x, y, z, item, amount, container);
+    }
+
+    public static void logContainerAt(long ts, String actor, String actorUuid, String dimension, int x, int y, int z,
+                                      String item, int amount, String container) {
         LogWriter w = ready(actor, dimension);
         if (w == null) return;
         w.enqueue(new Row(Kind.CONTAINER, new Object[]{
-                System.currentTimeMillis(), actor, actorUuid, dimension, x, y, z, item, amount, container
+                ts, actor, actorUuid, dimension, x, y, z, item, amount, container
         }));
     }
 
@@ -138,7 +157,35 @@ public class LogWriter {
         }
     }
 
+    /** Waits between attempts to write a batch, about a minute in total. */
+    private static final long[] RETRY_MS = {0, 250, 1_000, 5_000, 15_000, 40_000};
+
+    /**
+     * Writes a batch, retrying when it fails: a restarted database or a connection it closed
+     * while idle used to cost the whole batch. New rows keep queueing meanwhile, up to
+     * queue_limit. A shutdown gets the immediate retry but none of the waiting.
+     */
     private void flush(List<Row> batch) {
+        for (int i = 0; ; i++) {
+            try {
+                write(batch);
+                return;
+            } catch (SQLException e) {
+                if (i >= RETRY_MS.length || (!running && i > 0)) {
+                    // the whole batch is lost; make that visible in /hk status instead of silent
+                    dropped.addAndGet(batch.size());
+                    HistoryKeeper.LOGGER.error("[HistoryKeeper] failed to flush {} rows", batch.size(), e);
+                    return;
+                }
+                if (i == 1) HistoryKeeper.LOGGER.warn("[HistoryKeeper] database write failed, retrying: {}", e.toString());
+                if (running && RETRY_MS[i] > 0) {
+                    try { Thread.sleep(RETRY_MS[i]); } catch (InterruptedException ie) { /* stopping: one more try */ }
+                }
+            }
+        }
+    }
+
+    private void write(List<Row> batch) throws SQLException {
         long start = System.nanoTime();
         Connection c = null;
         try {
@@ -194,9 +241,8 @@ public class LogWriter {
                 try { c.setAutoCommit(true); } catch (SQLException ignored) { }
             }
         } catch (SQLException e) {
-            // the whole batch is lost; make that visible in /hk status instead of silent
-            dropped.addAndGet(batch.size());
-            HistoryKeeper.LOGGER.error("[HistoryKeeper] failed to flush {} rows", batch.size(), e);
+            db.discardIfDead(c);
+            throw e;
         } finally {
             if (c != null) db.release(c);
             lastFlushMicros.set((System.nanoTime() - start) / 1000L);

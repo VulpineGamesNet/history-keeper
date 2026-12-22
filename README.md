@@ -41,14 +41,14 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 | `players` | uuid to name mapping, first/last seen |
 | `actions` | generic log: interactions, chat, commands, sessions, items, deaths |
 | `blocks` | block break/place/explode with old and new state plus block-entity NBT |
-| `container_tx` | items taken from / put into containers, diffed on close |
+| `container_tx` | items taken from / put into containers, diffed on close, and items moved by hoppers |
 | `inv_backups` | gzipped inventory and ender chest snapshots |
 | `chunk_backups` | gzipped chunk snapshots |
 | `rollbacks` | rollback operations with undo data |
 
 ## What is logged
 
-`block_break`, `block_place`, `explosions`, `interactions`, `containers`, `chat`, `commands`,
+`block_break`, `block_place`, `explosions`, `interactions`, `containers`, `hoppers`, `chat`, `commands`,
 `console_commands`, `sessions`, `item_pickups`, `item_drops`, `dimensions`, `entity_death`,
 `entity_kills`, `server_events`, plus admin actions such as opening someone's inventory.
 Each category can be toggled in the config, and commands can be filtered with `command_blacklist`
@@ -82,6 +82,23 @@ dimension_blacklist = ["allthemodium:mining"]
 
 Matching is whole-id and case-insensitive, like `actor_blacklist`, and filtered rows count into
 the same `filtered` counter in `/hk status`.
+
+That also hides who built or emptied something there. Where players have bases or shops in such a
+dimension, use `dimension_break_blacklist` instead: it drops only blocks broken by quarries, other
+machines and explosions, and keeps placements, blocks broken by hand, containers, hoppers and any
+broken block that held data.
+
+```toml
+dimension_break_blacklist = ["allthemodium:mining"]
+```
+
+### Hoppers
+
+`log_hoppers` records what hoppers take from players, pick up after them, or push into containers,
+for vanilla hoppers and PneumaticCraft's omnidirectional hopper. Moves are summed, so a hopper
+writes at most one row per item every 10 minutes unless a player is involved. Moves without a
+player have the actor `#hopper`; list it in `actor_blacklist` to keep only the ones with a player.
+Pipes and other mods' item transport are not recorded.
 
 ## Storage format
 

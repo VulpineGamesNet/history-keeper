@@ -55,9 +55,25 @@ public class EventListeners {
             Inspector.showBlock(sp, level, pos, 1);
             return;
         }
+        if (!byHand(player, pos)) {
+            LogWriter.logBulkBlock(name(player), uuid(player), BlockUtil.dimKey(level),
+                    pos.getX(), pos.getY(), pos.getZ(), "break",
+                    BlockUtil.serialize(state), BlockUtil.blockEntityNbt(level, pos));
+            return;
+        }
         LogWriter.logBlock(name(player), uuid(player), BlockUtil.dimKey(level),
                 pos.getX(), pos.getY(), pos.getZ(), "break",
                 BlockUtil.serialize(state), null, BlockUtil.blockEntityNbt(level, pos));
+    }
+
+    /**
+     * Quarries break blocks as a fake player, usually under their owner's name, so the name says
+     * nothing. A few pass the real player instead, hence the distance check; it is wide enough
+     * for hammers and vein miners.
+     */
+    private static boolean byHand(Player player, BlockPos pos) {
+        return player instanceof ServerPlayer && !(player instanceof net.neoforged.neoforge.common.util.FakePlayer)
+                && player.blockPosition().closerThan(pos, 32);
     }
 
     @SubscribeEvent
@@ -95,9 +111,9 @@ public class EventListeners {
         for (BlockPos pos : affected) {
             BlockState state = level.getBlockState(pos);
             if (state.isAir()) continue;
-            LogWriter.logBlock(actor, src instanceof Player p ? uuid(p) : null, dim,
+            LogWriter.logBulkBlock(actor, src instanceof Player p ? uuid(p) : null, dim,
                     pos.getX(), pos.getY(), pos.getZ(), "explode",
-                    BlockUtil.serialize(state), null, BlockUtil.blockEntityNbt(level, pos));
+                    BlockUtil.serialize(state), BlockUtil.blockEntityNbt(level, pos));
         }
     }
 
@@ -134,6 +150,16 @@ public class EventListeners {
         LogWriter.log("interactions", name(sp), uuid(sp), BlockUtil.dimKey(sp.level()),
                 (int) target.getX(), (int) target.getY(), (int) target.getZ(),
                 target.getType().builtInRegistryHolder().key().location().toString(), "entity_interact");
+    }
+
+    @SubscribeEvent
+    public void onRightClickItem(PlayerInteractEvent.RightClickItem event) {
+        if (event.getEntity() instanceof ServerPlayer sp) ContainerTracker.forgetBlock(sp);
+    }
+
+    @SubscribeEvent
+    public void onTick(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
+        if (event.getServer().getTickCount() % 20 == 0) HopperLog.flush(false);
     }
 
     // ---------- containers ----------

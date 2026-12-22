@@ -14,6 +14,9 @@ description='''${mod_description}'''
 # Server-side only: clients do not need this mod.
 displayTest="IGNORE_ALL_VERSION"
 
+[[mixins]]
+config="historykeeper.mixins.json"
+
 [[dependencies.${mod_id}]]
     modId="neoforge"
     type="required"
