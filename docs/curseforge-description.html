@@ -2,11 +2,11 @@
 <p><strong>Find out who did what on your server, and undo it.</strong> History Keeper logs player actions to an SQL database, and staff can look them up, roll them back and inspect inventories, all from chat. Server-side only: players join with an unmodded client. For NeoForge 1.21.1.</p>
 <h2>Features</h2>
 <ul>
-<li><strong>Logs what matters</strong>: block breaks and placements, explosions, container transactions, interactions, chat, commands, logins, item pickups and drops, dimension changes, deaths and kills. Each category can be turned off.</li>
+<li><strong>Logs what matters</strong>: block breaks and placements, explosions, container transactions, items moved by hoppers, interactions, chat, commands, logins, item pickups and drops, dimension changes, deaths and kills. Each category can be turned off.</li>
 <li><strong>Inspector</strong>: run <code>/hk inspect</code>, then break or right-click a block to see its history. Look up a block or a player with clickable pages, and export any history to CSV.</li>
 <li><strong>Rollbacks</strong>: revert an area to how it was a given number of seconds ago, for everyone or for one player. Restore chunk snapshots or player inventories, and undo a rollback.</li>
 <li><strong>Inventories</strong>: open and edit any player's inventory or ender chest, even offline, and see their Curios slots. Inventory backups are taken every 10 minutes by default.</li>
-<li><strong>Built for big modded servers</strong>: logging never slows the server tick, and lookups stay fast past 20GB. Fake players from automation mods and resource dimensions can be filtered out so they do not flood the log.</li>
+<li><strong>Built for big modded servers</strong>: logging never slows the server tick, and lookups stay fast past 20GB. Fake players can be filtered out, and in quarry dimensions you can skip only what machines break while still logging placements, containers and blocks broken by hand.</li>
 </ul>
 <h2>Zero configuration</h2>
 <p>Drop the jar into the server's <code>mods/</code> folder. History is stored in an SQLite database at <code>historykeeper/history.db</code>, and <code>config/historykeeper.toml</code> is created with defaults. For MySQL or MariaDB, put the connector jar on the server's classpath and set <code>storage_type = "mysql"</code>.</p>
