@@ -143,6 +143,14 @@ public final class Inspector {
         return new Entry(ts, actor, amount < 0 ? "took" : "put", what);
     }
 
+    /** What to show for a block row: the block that went, the one that came, or both. */
+    private static String states(String action, String old, String now) {
+        String was = BlockUtil.displayName(old), is = BlockUtil.displayName(now);
+        if (now == null) return was;
+        if (old == null || was.equals("minecraft:air") || "place".equals(action)) return is;
+        return was + " -> " + is;
+    }
+
     /**
      * Newest first. limit applies to each source table, so up to 3x limit rows come back. Only
      * things that happened to the block: chat, commands, sessions, drops and the like are stored
@@ -159,15 +167,14 @@ public final class Inspector {
                     " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
                     " LEFT JOIN " + db.t("states") + " ns ON ns.id=b.new_state_id" +
                     " WHERE b.dim_id=(SELECT id FROM " + db.t("dims") + " WHERE name=?)" +
-                    " AND b.x=? AND b.y=? AND b.z=? ORDER BY b.ts DESC LIMIT " + limit)) {
+                    " AND b.x=? AND b.y=? AND b.z=? ORDER BY b.ts DESC, b.id DESC LIMIT " + limit)) {
                 ps.setString(1, dim); ps.setInt(2, x); ps.setInt(3, y); ps.setInt(4, z);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String act = Dicts.actionName(rs.getInt(3));
-                        String which = "place".equals(act) ? rs.getString(5) : rs.getString(4);
                         rows.add(new Entry(rs.getLong(1), rs.getString(2),
                                 act + (rs.getInt(6) == 1 ? " (rolled back)" : ""),
-                                BlockUtil.displayName(which)));
+                                states(act, rs.getString(4), rs.getString(5))));
                     }
                 }
             }
@@ -237,14 +244,13 @@ public final class Inspector {
                     " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
                     " LEFT JOIN " + db.t("states") + " ns ON ns.id=b.new_state_id" +
                     " WHERE b.actor_id=(SELECT id FROM " + db.t("actors") + " WHERE name=?)" +
-                    " ORDER BY b.ts DESC LIMIT " + limit)) {
+                    " ORDER BY b.ts DESC, b.id DESC LIMIT " + limit)) {
                 ps.setString(1, targetName);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         String act = Dicts.actionName(rs.getInt(2));
-                        String which = "place".equals(act) ? rs.getString(7) : rs.getString(6);
                         rows.add(new Entry(rs.getLong(1), targetName, act,
-                                BlockUtil.displayName(which) + " @ " + rs.getInt(3) + "," + rs.getInt(4) + "," + rs.getInt(5)));
+                                states(act, rs.getString(6), rs.getString(7)) + " @ " + rs.getInt(3) + "," + rs.getInt(4) + "," + rs.getInt(5)));
                     }
                 }
             }

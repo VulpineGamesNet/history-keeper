@@ -50,6 +50,13 @@ public final class Config {
     public boolean logEntityDeath = true;
     public boolean logEntityKills = true;
     public boolean logExplosions = true;
+    /** Blocks that placed fluids flow over or turn to stone, and blocks natural ones destroy. */
+    public boolean logFluids = true;
+    /** Fire that spreads from what a player lit, and blocks any fire burns. */
+    public boolean logFire = true;
+    public boolean logMobChanges = true;
+    /** Blocks changed by commands such as /setblock and /fill. */
+    public boolean logCommandChanges = true;
 
     /** Commands containing any of these (case-insensitive) are never stored. */
     public List<String> commandBlacklist = new ArrayList<>(List.of("login", "register", "password", "changepassword"));
@@ -71,7 +78,7 @@ public final class Config {
     public List<String> dimensionBlacklist = new ArrayList<>();
 
     /**
-     * Dimensions in which only blocks broken by machines and explosions are dropped. This is what
+     * Dimensions in which only blocks broken by machines, explosions, mobs and natural fluids and fire are dropped. This is what
      * a quarry dimension wants: the millions of stone rows go, while placements, blocks broken by
      * hand, containers, hoppers and any broken block that held data (chests, machines) stay.
      */
@@ -145,6 +152,10 @@ public final class Config {
             c.logEntityDeath = boolOf(kv, "log_entity_death", c.logEntityDeath);
             c.logEntityKills = boolOf(kv, "log_entity_kills", c.logEntityKills);
             c.logExplosions = boolOf(kv, "log_explosions", c.logExplosions);
+            c.logFluids = boolOf(kv, "log_fluids", c.logFluids);
+            c.logFire = boolOf(kv, "log_fire", c.logFire);
+            c.logMobChanges = boolOf(kv, "log_mob_changes", c.logMobChanges);
+            c.logCommandChanges = boolOf(kv, "log_command_changes", c.logCommandChanges);
 
             // command_blacklist is lowercased here because commandAllowed() substring-matches
             // against an already-lowercased command; actor_blacklist keeps its original case
@@ -287,6 +298,14 @@ public final class Config {
             log_entity_death = true
             log_entity_kills = true
             log_explosions = true
+            # lava and water: where it flows once someone placed it, and blocks natural fluids destroy
+            log_fluids = true
+            # fire: where it spreads once someone lit it, and blocks any fire burns
+            log_fire = true
+            # blocks destroyed by mobs such as withers and endermen (creepers count as explosions)
+            log_mob_changes = true
+            # blocks changed by commands such as /setblock and /fill
+            log_command_changes = true
             command_blacklist = ["login", "register", "password", "changepassword"]
             # Actors never logged, matched on the whole name, case-insensitively. Automation
             # mods act through fake players that can produce orders of magnitude more block
@@ -302,7 +321,7 @@ public final class Config {
             # Filtered rows count into /hk status "filtered" like actor_blacklist.
             dimension_blacklist = []
             # Softer variant, usually the better one for quarry dimensions: drops only blocks
-            # broken by quarries, other machines and explosions there. Placements, blocks broken
+            # broken by quarries, other machines, explosions, mobs and natural lava there. Placements, blocks broken
             # by hand, containers, hoppers and broken chests or machines are still recorded.
             dimension_break_blacklist = []
             """;

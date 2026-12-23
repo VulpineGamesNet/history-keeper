@@ -25,10 +25,10 @@ public final class Dicts {
 
     Dicts(Database db) { this.db = db; }
 
-    // ---- fixed action mapping; produced only by our own EventListeners ----
+    // ---- fixed action mapping; append only, the numbers are in the database ----
 
     public static final int ACTION_UNKNOWN = 0;
-    private static final String[] ACTIONS = {"unknown", "break", "place", "explode", "flow"};
+    private static final String[] ACTIONS = {"unknown", "break", "place", "explode", "flow", "burn", "mob"};
 
     public static int actionId(String action) {
         for (int i = 1; i < ACTIONS.length; i++) if (ACTIONS[i].equals(action)) return i;

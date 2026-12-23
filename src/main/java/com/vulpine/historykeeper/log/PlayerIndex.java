@@ -102,6 +102,16 @@ public final class PlayerIndex {
         return Optional.empty();
     }
 
+    /** Like {@link #nameOf}, but never touches the database; null when unknown. */
+    static String cachedName(UUID uuid) {
+        var server = HistoryKeeper.server();
+        if (server == null) return null;
+        ServerPlayer sp = server.getPlayerList().getPlayer(uuid);
+        if (sp != null) return sp.getGameProfile().getName();
+        return server.getProfileCache() == null ? null
+                : server.getProfileCache().get(uuid).map(com.mojang.authlib.GameProfile::getName).orElse(null);
+    }
+
     public static String nameOf(UUID uuid) {
         var server = HistoryKeeper.server();
         if (server != null) {

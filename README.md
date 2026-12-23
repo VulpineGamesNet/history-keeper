@@ -40,7 +40,7 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 |---|---|
 | `players` | uuid to name mapping, first/last seen |
 | `actions` | generic log: interactions, chat, commands, sessions, items, deaths |
-| `blocks` | block break/place/explode with old and new state plus block-entity NBT |
+| `blocks` | block break/place/explode/flow/burn/mob with old and new state plus block-entity NBT |
 | `container_tx` | items taken from / put into containers, diffed on close, and items moved by hoppers |
 | `inv_backups` | gzipped inventory and ender chest snapshots |
 | `chunk_backups` | gzipped chunk snapshots |
@@ -48,11 +48,25 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 
 ## What is logged
 
-`block_break`, `block_place`, `explosions`, `interactions`, `containers`, `hoppers`, `chat`, `commands`,
+`block_break`, `block_place`, `explosions`, `fluids`, `fire`, `mob_changes`, `command_changes`, `interactions`, `containers`, `hoppers`, `chat`, `commands`,
 `console_commands`, `sessions`, `item_pickups`, `item_drops`, `dimensions`, `entity_death`,
 `entity_kills`, `server_events`, plus admin actions such as opening someone's inventory.
 Each category can be toggled in the config, and commands can be filtered with `command_blacklist`
 so logins and passwords are never stored.
+
+### Lava, water, fire and mobs
+
+These are filed under the player who set them off: whoever emptied the bucket, lit the fire or the TNT,
+shot the projectile or built the wither. Fluids and fire keep that owner while they spread, so a
+rollback of one player takes back the damage their lava did as well. Without a player the actor is
+`#lava`, `#water`, `#fire`, `EXPLOSION` or the mob's name, and then only blocks that were destroyed
+are recorded, not plants, leaves or natural flow.
+
+- A flow that repeats at the same place, such as in a cobblestone generator, is recorded three
+  times per ten minutes.
+- Who owns a fluid or fire is kept in memory. What still spreads after a restart has no owner.
+- Machines that change blocks without telling other mods are not recorded, except for lava sources
+  that appear out of nowhere (`#lava`), such as from a dispenser.
 
 ### Filtering out fake players
 
@@ -85,7 +99,7 @@ the same `filtered` counter in `/hk status`.
 
 That also hides who built or emptied something there. Where players have bases or shops in such a
 dimension, use `dimension_break_blacklist` instead: it drops only blocks broken by quarries, other
-machines and explosions, and keeps placements, blocks broken by hand, containers, hoppers and any
+machines, explosions, mobs and natural lava or fire, and keeps placements, blocks broken by hand, containers, hoppers and any
 broken block that held data.
 
 ```toml
@@ -134,10 +148,10 @@ Alias: `/historykeeper`, `/hk`, `/hkeeper`. All require permission level 2.
 | `/hk enderchest <name>` | same for the ender chest |
 | `/hk curios <name>` | look at an online or offline player's Curios slots, read-only; chat lists which slot holds what |
 | `/hk backup all\|players\|chunks` | force a backup now |
-| `/hk rollback area <radius> <seconds> [player]` | revert logged block changes (works from console too) |
+| `/hk rollback area <radius> <seconds> [player] [at <x> <z> [dimension]]` | revert logged block changes; with a player, blocks others changed since are left alone |
 | `/hk rollback chunk <radius> <backup>` | restore chunk snapshots around you |
 | `/hk rollback player <name> <backup> [enderchest]` | restore an inventory snapshot |
-| `/hk undo` | revert the last rollback |
+| `/hk undo` | revert the last rollback, in whichever dimension it was |
 | `/hk pause` / `/hk resume` | stop and restart logging |
 | `/hk reload` | reload the config |
 | `/hk purge [days]` | delete records older than N days (defaults to `purge_days`) |

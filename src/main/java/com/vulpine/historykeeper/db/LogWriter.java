@@ -27,6 +27,8 @@ public class LogWriter {
     private final AtomicLong dropped = new AtomicLong();
     /** Rows discarded by actor_blacklist. Separate from dropped, which means backpressure. */
     private final AtomicLong filtered = new AtomicLong();
+    /** Rows queued, and rows written or given up on. */
+    private final AtomicLong accepted = new AtomicLong(), finished = new AtomicLong();
     private final AtomicLong lastFlushMicros = new AtomicLong();
     private volatile boolean running = true;
 
@@ -40,7 +42,8 @@ public class LogWriter {
     public static LogWriter instance() { return INSTANCE; }
 
     public void start() {
-        int n = Math.max(1, Config.get().writerThreads);
+        // SQLite takes one writer at a time; a second thread would only run into its lock
+        int n = db.isMysql() ? Math.max(1, Config.get().writerThreads) : 1;
         for (int i = 0; i < n; i++) {
             Thread t = new Thread(this::loop, "HistoryKeeper-Writer-" + i);
             t.setDaemon(true);
@@ -62,7 +65,16 @@ public class LogWriter {
             dropped.incrementAndGet();
             return;
         }
+        accepted.incrementAndGet();
         queue.offer(row);
+    }
+
+    /** Waits until everything logged so far is in the database, at most this long. Not for the server thread. */
+    public void awaitWritten(long maxMillis) {
+        long goal = accepted.get(), deadline = System.currentTimeMillis() + maxMillis;
+        while (finished.get() < goal && running && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+        }
     }
 
     // ---- convenience static entry points used by listeners ----
@@ -98,17 +110,18 @@ public class LogWriter {
     }
 
     /**
-     * A block destroyed by a machine or an explosion. In dimension_break_blacklist dimensions only
-     * blocks that hold data (oldNbt is set: chests, machines) are recorded.
+     * A block changed by a machine, a mob, an explosion, or a fluid or fire nobody placed. In
+     * dimension_break_blacklist dimensions only blocks that hold data (oldNbt is set: chests,
+     * machines) are recorded.
      */
     public static void logBulkBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
-                                    String action, String oldState, byte[] oldNbt) {
+                                    String action, String oldState, String newState, byte[] oldNbt) {
         if (oldNbt == null && !Config.get().breaksAllowed(dimension)) {
             LogWriter w = ready(actor, dimension);
             if (w != null) w.filtered.incrementAndGet();
             return;
         }
-        logBlock(actor, actorUuid, dimension, x, y, z, action, oldState, null, oldNbt);
+        logBlock(actor, actorUuid, dimension, x, y, z, action, oldState, newState, oldNbt);
     }
 
     public static void logBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
@@ -166,6 +179,11 @@ public class LogWriter {
      * queue_limit. A shutdown gets the immediate retry but none of the waiting.
      */
     private void flush(List<Row> batch) {
+        int rows = batch.size();
+        try { retry(batch); } finally { finished.addAndGet(rows); }
+    }
+
+    private void retry(List<Row> batch) {
         for (int i = 0; ; i++) {
             try {
                 write(batch);
