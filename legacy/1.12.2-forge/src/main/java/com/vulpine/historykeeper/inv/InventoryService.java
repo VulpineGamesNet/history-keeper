@@ -76,6 +76,7 @@ public final class InventoryService {
         if (max <= 0) return;
         db.withQuiet(c -> {
             for (String kind : new String[]{"inventory", "enderchest"}) {
+                long cutoffId;
                 try (PreparedStatement ps = c.prepareStatement("SELECT id FROM " + db.t("inv_backups") +
                         " WHERE player_uuid=? AND kind=? ORDER BY ts DESC LIMIT 1 OFFSET ?")) {
                     ps.setString(1, uuid);
@@ -83,14 +84,17 @@ public final class InventoryService {
                     ps.setInt(3, max);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) continue;
-                        try (PreparedStatement del = c.prepareStatement("DELETE FROM " + db.t("inv_backups") +
-                                " WHERE player_uuid=? AND kind=? AND id<=?")) {
-                            del.setString(1, uuid);
-                            del.setString(2, kind);
-                            del.setLong(3, rs.getLong(1));
-                            del.executeUpdate();
-                        }
+                        cutoffId = rs.getLong(1);
                     }
+                }
+                // Only now that the lookup is closed: SQLite refuses to write from an open read
+                // when another thread has written since it began.
+                try (PreparedStatement del = c.prepareStatement("DELETE FROM " + db.t("inv_backups") +
+                        " WHERE player_uuid=? AND kind=? AND id<=?")) {
+                    del.setString(1, uuid);
+                    del.setString(2, kind);
+                    del.setLong(3, cutoffId);
+                    del.executeUpdate();
                 }
             }
             return null;

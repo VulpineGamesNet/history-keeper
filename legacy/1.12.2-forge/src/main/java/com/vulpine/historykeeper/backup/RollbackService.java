@@ -2,7 +2,7 @@ package com.vulpine.historykeeper.backup;
 
 import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.db.Database;
-import com.vulpine.historykeeper.db.Dicts;
+import com.vulpine.historykeeper.db.LogWriter;
 import com.vulpine.historykeeper.log.CompletableRunner;
 import com.vulpine.historykeeper.util.BlockUtil;
 import com.vulpine.historykeeper.util.NbtUtil;
@@ -150,7 +150,8 @@ public final class RollbackService {
         /** Every change found so far, oldest first. */
         final List<Change> changes = new ArrayList<>();
         final Set<Long> handled = new HashSet<>();
-        long lastId = 0;
+        /** By id and not "newer than the last one": with several writer threads ids can show up out of order. */
+        final Set<Long> seen = new HashSet<>();
         int pass = 0, changed = 0;
         String note = "";
 
@@ -198,14 +199,14 @@ public final class RollbackService {
         /** The positions that new changes touched, or null when there are too many. */
         private List<Target> find() throws SQLException {
             // the last second or so may still be queued
-            HistoryKeeper.writer().awaitWritten(5_000);
+            LogWriter writer = HistoryKeeper.writer();
+            if (writer != null) writer.awaitWritten(5_000);
             List<Change> found = query();
-            if (changes.size() + found.size() > MAX_CHANGES && pass == 0) {
+            if (found.size() > MAX_CHANGES && pass == 0) {
                 feedback.accept("Too many changes match (" + MAX_CHANGES + "+). Narrow the radius or time window.");
                 return null;
             }
-            for (Change c : found) lastId = Math.max(lastId, c.id);
-            changes.addAll(found);
+            for (Change c : found) if (seen.add(c.id)) changes.add(c);
             Plan plan = plan(changes, actor);
             note = plan.kept == 0 ? "" : " Left " + plan.kept + " block(s) alone that another player has changed since.";
 
@@ -235,15 +236,14 @@ public final class RollbackService {
                         " JOIN " + db.t("actors") + " a ON a.id=b.actor_id" +
                         " LEFT JOIN " + db.t("states") + " os ON os.id=b.old_state_id" +
                         " WHERE b.dim_id=(SELECT id FROM " + db.t("dims") + " WHERE name=?)" +
-                        " AND b.ts>=? AND b.id>? AND b.rolled_back=0 AND b.x BETWEEN ? AND ? AND b.z BETWEEN ? AND ?" +
+                        " AND b.ts>=? AND b.rolled_back=0 AND b.x BETWEEN ? AND ? AND b.z BETWEEN ? AND ?" +
                         " ORDER BY b.ts DESC, b.id DESC LIMIT " + (MAX_CHANGES + 1);
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     ps.setFetchSize(1024);
                     ps.setString(1, dim);
                     ps.setLong(2, cutoff);
-                    ps.setLong(3, lastId);
-                    ps.setInt(4, center.getX() - radius); ps.setInt(5, center.getX() + radius);
-                    ps.setInt(6, center.getZ() - radius); ps.setInt(7, center.getZ() + radius);
+                    ps.setInt(3, center.getX() - radius); ps.setInt(4, center.getX() + radius);
+                    ps.setInt(5, center.getZ() - radius); ps.setInt(6, center.getZ() + radius);
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
                             out.add(new Change(rs.getLong(1), rs.getInt(2), rs.getInt(3), rs.getInt(4),

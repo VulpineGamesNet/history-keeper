@@ -1,7 +1,7 @@
 // Standalone build for the Minecraft 1.12.2 Forge port. It is deliberately NOT
-// part of the stonecutter tree at the repository root: 1.12.2 needs Java 8
+// part of the NeoForge 1.21.1 build at the repository root: 1.12.2 needs Java 8
 // bytecode, MCP mappings and ForgeGradle-era tooling (RetroFuturaGradle),
-// none of which the modern loom/moddev builds can host. See README.md here.
+// none of which the moddev build can host. See README.md here.
 pluginManagement {
 	repositories {
 		maven("https://nexus.gtnewhorizons.com/repository/public/") { name = "GTNH" }

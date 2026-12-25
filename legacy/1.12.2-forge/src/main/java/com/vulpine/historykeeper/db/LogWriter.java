@@ -46,7 +46,8 @@ public class LogWriter {
     public static LogWriter instance() { return INSTANCE; }
 
     public void start() {
-        int n = Math.max(1, Config.get().writerThreads);
+        // SQLite takes one writer at a time; a second thread would only run into its lock
+        int n = db.isMysql() ? Math.max(1, Config.get().writerThreads) : 1;
         for (int i = 0; i < n; i++) {
             Thread t = new Thread(this::loop, "HistoryKeeper-Writer-" + i);
             t.setDaemon(true);
