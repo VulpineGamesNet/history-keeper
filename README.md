@@ -111,8 +111,9 @@ dimension_break_blacklist = ["allthemodium:mining"]
 Blocks broken by drills, contraptions and other machines are filed under whoever placed the machine,
 which is looked up in the block log. A contraption counts for whoever placed the block that started
 it, such as the mechanical piston. When nobody is known, for instance because the placement was
-purged, the name is the machine's, such as `#mechanical_drill`. The same position is recorded at
-most three times in ten minutes, so a cobblestone generator does not fill the database.
+purged, the name is the machine's, such as `#mechanical_drill`. Where a machine keeps breaking blocks
+at the same position, only the first three are recorded until it has stopped there for ten minutes,
+so farms and generators do not fill the database.
 
 TNT stays with whoever placed it when pistons move it, and belongs to the dispenser's owner when it
 comes out of one. The explosions of Draconic Evolution's reactor and Industrial Foregoing's Infinity

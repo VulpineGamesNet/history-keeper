@@ -213,7 +213,7 @@ public final class BlockChanges {
             }
             return;
         }
-        if (saved == null && repeated(level, pos, old, now)) return;
+        if (worked(level, pos)) return;
         log(level, t, Causes.actor(level), pos, "machine", old, now, saved, true);
     }
 
@@ -309,8 +309,28 @@ public final class BlockChanges {
         return ++r.count > REPEATS;
     }
 
+    private static final class Worked { long last; int count; }
+    private static final Map<ResourceKey<Level>, Long2ObjectLinkedOpenHashMap<Worked>> WORKED = new HashMap<>();
+
+    /**
+     * Where a machine keeps breaking whatever turns up, as in a farm or a generator, the first few are
+     * enough until it has left the place alone for a while. Blocks with data count too: some machines
+     * swap them back and forth all day.
+     */
+    private static boolean worked(Level level, BlockPos pos) {
+        Long2ObjectLinkedOpenHashMap<Worked> m = WORKED.computeIfAbsent(level.dimension(), d -> new Long2ObjectLinkedOpenHashMap<>());
+        Worked w = m.getAndMoveToLast(pos.asLong());
+        long time = System.currentTimeMillis();
+        if (w == null) {
+            m.putAndMoveToLast(pos.asLong(), w = new Worked());
+            if (m.size() > MAX_REPEATS) m.removeFirst();
+        } else if (time - w.last > REPEAT_MS) w.count = 0;
+        w.last = time;
+        return ++w.count > REPEATS;
+    }
+
     /** After a rollback the same flow is news again. */
-    public static void forgetFlows() { FLOWS.clear(); }
+    public static void forgetFlows() { FLOWS.clear(); WORKED.clear(); }
 
     // ---------- writing ----------
 
