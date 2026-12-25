@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.0
+
+- Lava and water are recorded: where they flow once someone placed them, what they wash away, and
+  the stone they make. New `log_fluids`.
+- Fire is recorded: where it spreads once someone lit it, and every block it burns. New `log_fire`.
+- Blocks destroyed by mobs are recorded, such as by withers and endermen. New `log_mob_changes`.
+- Blocks changed by commands such as `/setblock` and `/fill` are recorded. New `log_command_changes`.
+- All of it is filed under the player who set it off: whoever emptied the bucket, lit the fire or the
+  TNT, shot the projectile or built the wither. So `/hk rollback area <radius> <seconds> <player>`
+  also takes back what their lava burned. Without a player the name is `#lava`, `#water`, `#fire`
+  or the mob's.
+- Torches, signs and doors that fall off when their support goes, both halves of doors and beds,
+  and fluids placed or picked up with a bucket are recorded too.
+- Breaks and placements that another mod cancels, such as in claims, are no longer recorded.
+- Rolling back one player leaves blocks alone that another player has changed since.
+- Rollbacks drain fluids and put out fire first, restore what hangs on walls last, and look again for
+  what burned or flowed in the meantime.
+- `/hk undo` works in the dimension the rollback was in, covers chunk restores, and the same
+  rollback can be run again afterwards.
+- `/hk rollback area ... at <x> <z> [dimension]` for the console.
+- Large rollbacks really are spread over ticks now. They used to run in one go.
+- SQLite is written by one thread, which ends the "database is locked" warnings.
+
 ## 1.3.0
 
 - New `dimension_break_blacklist`: in the listed dimensions only blocks broken by quarries, other

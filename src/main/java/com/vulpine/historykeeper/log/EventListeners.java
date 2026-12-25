@@ -7,18 +7,21 @@ import com.vulpine.historykeeper.cmd.Inspector;
 import com.vulpine.historykeeper.db.LogWriter;
 import com.vulpine.historykeeper.inv.InventoryService;
 import com.vulpine.historykeeper.util.BlockUtil;
+import com.vulpine.historykeeper.util.Ticker;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.boss.wither.WitherBoss;
+import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.vehicle.MinecartTNT;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.CommandEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
@@ -30,9 +33,13 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
-import java.util.UUID;
+import java.util.List;
 
 /** All gameplay hooks. Everything here must stay cheap: enqueue and return. */
 public class EventListeners {
@@ -40,30 +47,101 @@ public class EventListeners {
     private static String name(Player p) { return p.getGameProfile().getName(); }
     private static String uuid(Player p) { return p.getUUID().toString(); }
 
+    // ---------- who is acting ----------
+
+    @SubscribeEvent
+    public void onServerTick(ServerTickEvent.Pre event) {
+        Causes.clear();
+        Causes.forgetTick();
+    }
+
+    @SubscribeEvent
+    public void onLevelTick(LevelTickEvent.Pre event) { newTurn(event.getLevel()); }
+
+    @SubscribeEvent
+    public void onLevelTicked(LevelTickEvent.Post event) { newTurn(event.getLevel()); }
+
+    private static void newTurn(Level level) {
+        if (level.isClientSide()) return;
+        Causes.clear();
+        Causes.forgetTick();
+    }
+
+    @SubscribeEvent
+    public void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level) Causes.unload(level);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onEntityTick(EntityTickEvent.Pre event) {
+        if (!event.getEntity().level().isClientSide()) Causes.entity(event.getEntity());
+    }
+
+    @SubscribeEvent
+    public void onEntityTicked(EntityTickEvent.Post event) {
+        if (!event.getEntity().level().isClientSide()) Causes.clear();
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onPlayerTick(PlayerTickEvent.Pre event) {
+        if (event.getEntity() instanceof ServerPlayer sp) Causes.player(sp);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onPlayerTicked(PlayerTickEvent.Post event) {
+        if (event.getEntity() instanceof ServerPlayer) Causes.clear();
+    }
+
+    /** Clicks set the cause until the packet is dealt with; ServerTaskMixin ends it. */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onClick(PlayerInteractEvent.RightClickBlock event) { clicked(event); }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onClick(PlayerInteractEvent.RightClickItem event) { clicked(event); }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onClick(PlayerInteractEvent.LeftClickBlock event) { clicked(event); }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onClick(PlayerInteractEvent.EntityInteract event) { clicked(event); }
+
+    private static void clicked(PlayerInteractEvent event) {
+        if (event.getEntity() instanceof ServerPlayer sp) Causes.player(sp);
+    }
+
+    /** Remembers who built a wither or lit TNT, for everything it destroys later. */
+    @SubscribeEvent
+    public void onJoinLevel(EntityJoinLevelEvent event) {
+        if (event.loadedFromDisk() || !(event.getLevel() instanceof ServerLevel level)) return;
+        Entity e = event.getEntity();
+        boolean tnt = e instanceof PrimedTnt;
+        if (!tnt && !(e instanceof WitherBoss) && !(e instanceof MinecartTNT)) return;
+        if (!Causes.tracked(level) || Actor.owner(e, 0) != null) return;
+        Actor by = tnt ? Causes.owner(level, e.blockPosition()) : null;
+        if (by == null) by = Causes.acting(level, e.blockPosition());
+        if (by != null) by.own(e);
+    }
+
     // ---------- blocks ----------
 
     @SubscribeEvent
+    public void onInspectBreak(BlockEvent.BreakEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getPlayer() instanceof ServerPlayer sp)
+                || !Inspector.isInspecting(sp)) return;
+        event.setCanceled(true);
+        Inspector.showBlock(sp, level, event.getPos(), 1);
+    }
+
+    /** Last, so that a break another mod cancels never gets here. {@link BlockChanges} logs it once it happens. */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onBreak(BlockEvent.BreakEvent event) {
-        if (!HistoryKeeper.active() || !Config.get().logBlockBreak) return;
-        if (!(event.getLevel() instanceof ServerLevel level)) return;
+        if (!HistoryKeeper.active() || !(event.getLevel() instanceof ServerLevel level) || !Causes.tracked(level)) return;
         Player player = event.getPlayer();
         BlockPos pos = event.getPos();
-        BlockState state = event.getState();
-
-        if (player instanceof ServerPlayer sp && Inspector.isInspecting(sp)) {
-            event.setCanceled(true);
-            Inspector.showBlock(sp, level, pos, 1);
-            return;
-        }
-        if (!byHand(player, pos)) {
-            LogWriter.logBulkBlock(name(player), uuid(player), BlockUtil.dimKey(level),
-                    pos.getX(), pos.getY(), pos.getZ(), "break",
-                    BlockUtil.serialize(state), BlockUtil.blockEntityNbt(level, pos));
-            return;
-        }
-        LogWriter.logBlock(name(player), uuid(player), BlockUtil.dimKey(level),
-                pos.getX(), pos.getY(), pos.getZ(), "break",
-                BlockUtil.serialize(state), null, BlockUtil.blockEntityNbt(level, pos));
+        boolean byHand = byHand(player, pos);
+        if (byHand) Causes.player(player);
+        BlockChanges.announce(level, pos, new Causes.Pending(Actor.of(player), "break", !byHand,
+                Config.get().logBlockBreak, event.getState(), BlockUtil.blockEntityNbt(level, pos)));
     }
 
     /**
@@ -72,48 +150,47 @@ public class EventListeners {
      * for hammers and vein miners.
      */
     private static boolean byHand(Player player, BlockPos pos) {
-        return player instanceof ServerPlayer && !(player instanceof net.neoforged.neoforge.common.util.FakePlayer)
+        return player instanceof ServerPlayer && !(player instanceof FakePlayer)
                 && player.blockPosition().closerThan(pos, 32);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onPlace(BlockEvent.EntityPlaceEvent event) {
-        if (!HistoryKeeper.active() || !Config.get().logBlockPlace) return;
-        if (!(event.getLevel() instanceof ServerLevel level)) return;
-        Entity entity = event.getEntity();
-        String actor = entity instanceof Player p ? name(p) : (entity == null ? "SERVER" : entity.getType().toShortString());
-        String id = entity instanceof Player p ? uuid(p) : null;
-        BlockPos pos = event.getPos();
-        LogWriter.logBlock(actor, id, BlockUtil.dimKey(level),
-                pos.getX(), pos.getY(), pos.getZ(), "place",
-                BlockUtil.serialize(event.getBlockSnapshot().getState()),
-                BlockUtil.serialize(event.getPlacedBlock()), null);
+        if (!HistoryKeeper.active() || !(event.getLevel() instanceof ServerLevel level) || !Causes.tracked(level)) return;
+        BlockChanges.placed(level, event.getEntity(), event);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onFluidPlace(BlockEvent.FluidPlaceBlockEvent event) {
+        if (!HistoryKeeper.active() || !(event.getLevel() instanceof ServerLevel level) || !Causes.tracked(level)) return;
+        BlockChanges.byFluid(level, event.getPos().immutable(), event.getLiquidPos(), event.getOriginalState(), event.getNewState());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onExplosionDetonate(ExplosionEvent.Detonate event) {
-        if (!HistoryKeeper.active() || !Config.get().logExplosions) return;
-        if (!(event.getLevel() instanceof ServerLevel level)) return;
-        Entity src = event.getExplosion().getDirectSourceEntity();
-        String actor = src instanceof Player p ? name(p) : (src == null ? "EXPLOSION" : src.getType().toShortString());
-        String dim = BlockUtil.dimKey(level);
+        if (!HistoryKeeper.active() || !(event.getLevel() instanceof ServerLevel level) || !Causes.tracked(level)) return;
+        var explosion = event.getExplosion();
+        Entity src = explosion.getDirectSourceEntity();
+        Actor by = Actor.owner(src, 0);
+        if (by == null) by = Actor.owner(explosion.getIndirectSourceEntity(), 0);
+        if (by == null) by = src != null ? Actor.of(src) : Causes.acting(level, BlockPos.containing(explosion.center()));
+        if (by == null) by = new Actor("EXPLOSION", null);
+
+        List<BlockPos> affected = event.getAffectedBlocks();
+        int solid = 0;
+        for (BlockPos pos : affected) if (!level.getBlockState(pos).isAir()) solid++;
         // ATM10 has explosions that clear thousands of blocks at once. Logging every
         // one would flood the writer queue, so oversized blasts are summarised instead.
-        var affected = event.getAffectedBlocks();
         int limit = Config.get().explosionBlockLimit;
-        if (limit >= 0 && affected.size() > limit) {
-            BlockPos at = affected.isEmpty() ? BlockPos.ZERO : affected.get(0);
-            LogWriter.log("explosions", actor, src instanceof Player p ? uuid(p) : null, dim,
+        boolean log = Config.get().logExplosions, each = log && (limit < 0 || solid <= limit);
+        if (log && !each) {
+            BlockPos at = affected.get(0);
+            LogWriter.log("explosions", by.name(), by.uuid(), BlockUtil.dimKey(level),
                     at.getX(), at.getY(), at.getZ(), null,
-                    "destroyed " + affected.size() + " blocks (not individually logged)");
-            return;
+                    "destroyed " + solid + " blocks (not individually logged)");
         }
         for (BlockPos pos : affected) {
-            BlockState state = level.getBlockState(pos);
-            if (state.isAir()) continue;
-            LogWriter.logBulkBlock(actor, src instanceof Player p ? uuid(p) : null, dim,
-                    pos.getX(), pos.getY(), pos.getZ(), "explode",
-                    BlockUtil.serialize(state), BlockUtil.blockEntityNbt(level, pos));
+            BlockChanges.announce(level, pos, new Causes.Pending(by, "explode", true, each, level.getBlockState(pos), null));
         }
     }
 
@@ -158,7 +235,9 @@ public class EventListeners {
     }
 
     @SubscribeEvent
-    public void onTick(net.neoforged.neoforge.event.tick.ServerTickEvent.Post event) {
+    public void onTick(ServerTickEvent.Post event) {
+        Causes.clear(); // console commands run last
+        Ticker.run();
         if (event.getServer().getTickCount() % 20 == 0) HopperLog.flush(false);
     }
 

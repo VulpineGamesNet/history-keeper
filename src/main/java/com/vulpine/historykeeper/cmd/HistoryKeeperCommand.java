@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import com.vulpine.historykeeper.Config;
 import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.backup.RollbackService;
@@ -16,6 +17,7 @@ import com.vulpine.historykeeper.log.PlayerIndex;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.DimensionArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -223,16 +225,11 @@ public final class HistoryKeeperCommand {
             .then(Commands.literal("rollback")
                 .then(Commands.literal("area")
                     .then(Commands.argument("radius", IntegerArgumentType.integer(0, 128))
-                        .then(Commands.argument("seconds", IntegerArgumentType.integer(1))
-                            .executes(c -> rollbackArea(c.getSource(),
-                                    IntegerArgumentType.getInteger(c, "radius"),
-                                    IntegerArgumentType.getInteger(c, "seconds"), null))
-                            .then(Commands.argument("player", StringArgumentType.word())
+                        .then(at(Commands.argument("seconds", IntegerArgumentType.integer(1))
+                            .executes(c -> rollbackArea(c, false, false)), false)
+                            .then(at(Commands.argument("player", StringArgumentType.word())
                                 .suggests(HistoryKeeperCommand::suggestPlayers)
-                                .executes(c -> rollbackArea(c.getSource(),
-                                        IntegerArgumentType.getInteger(c, "radius"),
-                                        IntegerArgumentType.getInteger(c, "seconds"),
-                                        StringArgumentType.getString(c, "player")))))))
+                                .executes(c -> rollbackArea(c, true, false)), true)))))
                 .then(Commands.literal("chunk")
                     .then(Commands.argument("radius", IntegerArgumentType.integer(0, 8))
                         .then(Commands.argument("backup", IntegerArgumentType.integer(1))
@@ -253,7 +250,7 @@ public final class HistoryKeeperCommand {
 
             .then(Commands.literal("undo").executes(c -> {
                 var src = c.getSource();
-                RollbackService.undo(src.getLevel(), src.getTextName(),
+                RollbackService.undo(src.getLevel(),
                         msg -> reply(src, msg, ChatFormatting.GREEN));
                 return 1;
             }));
@@ -278,13 +275,14 @@ public final class HistoryKeeperCommand {
                 new Help("/hk player <name>", "List that player's stored inventory backups.",
                         "The numbers shown are what you pass to /hk rollback player."));
             case "rollback" -> java.util.List.of(
-                new Help("/hk rollback area <radius> <seconds> [player]", "Undo logged block changes around you.",
-                        "radius is in blocks, seconds is how far back in time. Add a name to only undo that player."),
+                new Help("/hk rollback area <radius> <seconds> [player] [at <x> <z> [dimension]]", "Undo logged block changes around you.",
+                        "radius is in blocks, seconds is how far back in time. Add a name to only undo that player, "
+                        + "with the lava, fire and mobs they set loose. Blocks others changed since stay as they are."),
                 new Help("/hk rollback chunk <radius> <backup>", "Restore whole chunks from a snapshot.",
                         "radius 0 = just your chunk, 1 = the 3x3 around you. backup 1 = most recent."),
                 new Help("/hk rollback player <name> <backup> [enderchest]", "Restore a player's inventory snapshot.",
                         "The player must be online. Their current items are snapshotted first."),
-                new Help("/hk undo", "Revert the last rollback you performed.", null));
+                new Help("/hk undo", "Revert the last rollback.", null));
             case "backup" -> java.util.List.of(
                 new Help("/hk backup all", "Back up online players' inventories and their active chunks now.", null),
                 new Help("/hk backup players", "Back up online players' inventories only.", null),
@@ -552,28 +550,37 @@ public final class HistoryKeeperCommand {
         }
     }
 
-    private static int rollbackArea(CommandSourceStack src, int radius, int seconds, String player) {
+    /** Adds "at &lt;x&gt; &lt;z&gt; [dimension]". It comes first in the tree: no player can be called "at", names are longer. */
+    private static <T extends com.mojang.brigadier.builder.ArgumentBuilder<CommandSourceStack, T>> T at(T node, boolean player) {
+        return node.then(Commands.literal("at")
+                .then(Commands.argument("x", IntegerArgumentType.integer())
+                    .then(Commands.argument("z", IntegerArgumentType.integer())
+                        .executes(c -> rollbackArea(c, player, true))
+                        .then(Commands.argument("dimension", DimensionArgument.dimension())
+                            .executes(c -> rollbackArea(c, player, true, DimensionArgument.getDimension(c, "dimension")))))));
+    }
+
+    private static int rollbackArea(CommandContext<CommandSourceStack> c, boolean player, boolean at) {
+        return rollbackArea(c, player, at, c.getSource().getLevel());
+    }
+
+    private static int rollbackArea(CommandContext<CommandSourceStack> c, boolean player, boolean at, ServerLevel level) {
+        CommandSourceStack src = c.getSource();
         if (notReady(src)) return 0;
         // Works from the console and command blocks too: fall back to the source position.
-        BlockPos center = BlockPos.containing(src.getPosition());
-        RollbackService.rollbackArea(src.getLevel(), center, radius, seconds, player, src.getTextName(),
-                msg -> reply(src, msg, ChatFormatting.GREEN));
+        BlockPos center = at ? new BlockPos(IntegerArgumentType.getInteger(c, "x"), 0, IntegerArgumentType.getInteger(c, "z"))
+                : BlockPos.containing(src.getPosition());
+        RollbackService.rollbackArea(level, center, IntegerArgumentType.getInteger(c, "radius"),
+                IntegerArgumentType.getInteger(c, "seconds"), player ? StringArgumentType.getString(c, "player") : null,
+                src.getTextName(), msg -> reply(src, msg, ChatFormatting.GREEN));
         return 1;
     }
 
     private static int rollbackChunks(CommandSourceStack src, int radius, int backup) {
         if (notReady(src)) return 0;
-        ServerLevel level = src.getLevel();
         BlockPos center = BlockPos.containing(src.getPosition());
-        int cx = center.getX() >> 4, cz = center.getZ() >> 4;
-        int chunks = (2 * radius + 1) * (2 * radius + 1);
-        reply(src, "Restoring " + chunks + " chunk(s) from backup #" + backup + "...", ChatFormatting.YELLOW);
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                RollbackService.restoreChunk(level, cx + dx, cz + dz, backup, src.getTextName(),
-                        msg -> reply(src, msg, ChatFormatting.GREEN));
-            }
-        }
+        RollbackService.restoreChunks(src.getLevel(), center.getX() >> 4, center.getZ() >> 4, radius, backup,
+                src.getTextName(), msg -> reply(src, msg, ChatFormatting.GREEN));
         return 1;
     }
 

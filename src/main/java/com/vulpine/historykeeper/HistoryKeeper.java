@@ -69,6 +69,9 @@ public class HistoryKeeper {
         if (backups != null) backups.shutdown();
         if (writer != null) writer.shutdown();
         if (database != null) database.close();
+        com.vulpine.historykeeper.log.Causes.reset();
+        com.vulpine.historykeeper.util.Ticker.clear();
+        com.vulpine.historykeeper.backup.RollbackService.reset();
         database = null; writer = null; backups = null; server = null;
     }
 
@@ -88,4 +91,20 @@ public class HistoryKeeper {
     public static boolean active() { return database != null && writer != null && !paused && !failed; }
     /** True when the database is usable for reads such as the inspector. */
     public static boolean available() { return database != null; }
+
+    private static long lastSwallowed;
+
+    /** Logging must never break the game. Block changes can fail thousands of times a second, so this reports rarely. */
+    public static void swallow(String doing, Throwable e) {
+        long now = System.currentTimeMillis();
+        if (now - lastSwallowed < 60_000) return;
+        lastSwallowed = now;
+        LOGGER.error("[HistoryKeeper] error while {} (reported at most once a minute)", doing, e);
+    }
+
+    /** Runs on the server thread: right away when called from it, soon otherwise. */
+    public static void onServerThread(Runnable r) {
+        MinecraftServer s = server;
+        if (s != null) s.execute(r);
+    }
 }
