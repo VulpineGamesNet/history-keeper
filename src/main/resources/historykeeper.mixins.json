@@ -4,8 +4,8 @@
   "package": "com.vulpine.historykeeper.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
-    "CommandsMixin", "FireBlockMixin", "FluidStateMixin", "HopperBlockEntityMixin", "LevelMixin",
-    "OmnidirectionalHopperMixin", "ServerTaskMixin"
+    "CommandsMixin", "DispenserBlockMixin", "FireBlockMixin", "FluidStateMixin", "HopperBlockEntityMixin", "LevelMixin",
+    "NukeHelperMixin", "NukeProcessMixin", "OmnidirectionalHopperMixin", "ServerTaskMixin"
   ],
   "injectors": { "defaultRequire": 1 }
 }

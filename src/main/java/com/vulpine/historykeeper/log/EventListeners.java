@@ -15,7 +15,6 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
 import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.vehicle.MinecartTNT;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -34,6 +33,7 @@ import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ExplosionEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.level.PistonEvent;
 import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
@@ -109,16 +109,19 @@ public class EventListeners {
         if (event.getEntity() instanceof ServerPlayer sp) Causes.player(sp);
     }
 
-    /** Remembers who built a wither or lit TNT, for everything it destroys later. */
+    /** Remembers who built a wither, lit TNT or started a contraption, for everything it destroys later. */
     @SubscribeEvent
     public void onJoinLevel(EntityJoinLevelEvent event) {
         if (event.loadedFromDisk() || !(event.getLevel() instanceof ServerLevel level)) return;
         Entity e = event.getEntity();
         boolean tnt = e instanceof PrimedTnt;
-        if (!tnt && !(e instanceof WitherBoss) && !(e instanceof MinecartTNT)) return;
+        if (!tnt && !(e instanceof WitherBoss) && !Causes.vehicle(e)) return;
         if (!Causes.tracked(level) || Actor.owner(e, 0) != null) return;
         Actor by = tnt ? Causes.owner(level, e.blockPosition()) : null;
         if (by == null) by = Causes.acting(level, e.blockPosition());
+        // lit by redstone or another blast, and placed before the last restart
+        if (tnt && (by == null || by.playerOnly() == null)) by = Actor.of(new Machine(BlockUtil.dimKey(level), e.getBlockX(), e.getBlockY(), e.getBlockZ(), "minecraft:tnt"));
+        if (by != null && tnt) by = by.called("tnt");
         if (by != null) by.own(e);
     }
 
@@ -182,16 +185,26 @@ public class EventListeners {
         // ATM10 has explosions that clear thousands of blocks at once. Logging every
         // one would flood the writer queue, so oversized blasts are summarised instead.
         int limit = Config.get().explosionBlockLimit;
-        boolean log = Config.get().logExplosions, each = log && (limit < 0 || solid <= limit);
+        boolean log = Config.get().logExplosions, each = log && (limit < 0 || solid <= limit) && BlastBudget.take(solid);
         if (log && !each) {
             BlockPos at = affected.get(0);
-            LogWriter.log("explosions", by.name(), by.uuid(), BlockUtil.dimKey(level),
+            LogWriter.log("explosions", by, BlockUtil.dimKey(level),
                     at.getX(), at.getY(), at.getZ(), null,
                     "destroyed " + solid + " blocks (not individually logged)");
         }
         for (BlockPos pos : affected) {
-            BlockChanges.announce(level, pos, new Causes.Pending(by, "explode", true, each, level.getBlockState(pos), null));
+            BlockState state = level.getBlockState(pos);
+            // the contents of a chest are worth a row in any blast
+            boolean row = each || log && state.hasBlockEntity() && BlastBudget.take(1);
+            BlockChanges.announce(level, pos, new Causes.Pending(by, "explode", true, row, state, null));
         }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onPiston(PistonEvent.Pre event) {
+        if (!HistoryKeeper.active() || !(event.getLevel() instanceof ServerLevel level) || !Causes.tracked(level)) return;
+        var blocks = event.getStructureHelper();
+        if (blocks != null && blocks.resolve()) BlockChanges.pushed(level, blocks.getToPush(), blocks.getPushDirection());
     }
 
     // ---------- interactions ----------
