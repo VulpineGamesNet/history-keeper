@@ -1,0 +1,15 @@
+[
+  {
+    "modid": "historykeeper",
+    "name": "History Keeper",
+    "description": "Server security, logging, rollback and inventory inspection backed by SQL (SQLite/MySQL).",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "https://github.com/VulpineGamesNet/history-keeper",
+    "authorList": ["Vulpine"],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]

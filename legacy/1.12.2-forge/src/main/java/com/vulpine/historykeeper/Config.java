@@ -1,0 +1,249 @@
+package com.vulpine.historykeeper;
+
+import net.minecraft.server.MinecraftServer;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+
+/**
+ * Flat TOML-ish configuration stored at <serverdir>/config/historykeeper.toml.
+ * Kept dependency free on purpose (sections are parsed but keys are flat).
+ */
+public final class Config {
+    public String storageType = "sqlite";        // sqlite | mysql
+    public String host = "localhost";
+    public int port = 3306;
+    public String databaseName = "historykeeper";
+    public String user = "root";
+    public String password = "";
+    public String tablePrefix = "hk_";
+    public int poolSize = 6;
+
+    /** One thread keeps rows of the same millisecond in order, which rollback relies on. */
+    public int writerThreads = 1;
+    public int batchSize = 512;
+    public int flushIntervalMs = 1000;
+    public int queueWarnSize = 200_000;
+    /** Explosions destroying more than this many blocks are logged as one summary row. -1 = no cap. */
+    public int explosionBlockLimit = 5000;
+
+    public int purgeDays = 30;                    // 0 = never purge
+    public int inventoryBackupMinutes = 10;       // 0 = disabled
+    public int chunkBackupMinutes = 0;            // 0 = disabled (heavy)
+    public int chunkBackupRadius = 2;
+    public int maxInventoryBackups = 50;
+
+    public boolean logBlockBreak = true;
+    public boolean logBlockPlace = true;
+    public boolean logInteractions = true;
+    public boolean logContainers = true;
+    public boolean logChat = true;
+    public boolean logCommands = true;
+    public boolean logConsoleCommands = true;
+    public boolean logSessions = true;
+    public boolean logItemPickups = true;
+    public boolean logItemDrops = true;
+    public boolean logDimensions = true;
+    public boolean logGameMode = true;
+    public boolean logEntityDeath = true;
+    public boolean logEntityKills = true;
+    public boolean logExplosions = true;
+    /** Lava and water: what they flow over, and every block a player's lava or water reaches. */
+    public boolean logFluids = true;
+    /** Blocks fire burns, and fire spreading from a fire or lava a player placed. */
+    public boolean logFire = true;
+    /** Blocks mobs break or change without an explosion (withers, dragons, endermen). */
+    public boolean logMobChanges = true;
+    /** Blocks changed by commands such as /fill and /setblock. */
+    public boolean logCommandChanges = true;
+
+    /** Commands containing any of these (case-insensitive) are never stored. */
+    public List<String> commandBlacklist = new ArrayList<>(Arrays.asList("login", "register", "password", "changepassword"));
+
+    /**
+     * Actors whose actions are never stored, matched on the whole name and case-insensitively.
+     * Meant for the fake players automation mods act through, which can outnumber real player
+     * activity by several orders of magnitude. Empty by default: dropping rows silently is a
+     * footgun, so it is opt-in rather than a hidden behaviour.
+     */
+    public List<String> actorBlacklist = new ArrayList<>();
+
+    /**
+     * Dimensions in which nothing is ever logged, matched on the whole id and
+     * case-insensitively (e.g. "allthemodium:mining"). Meant for disposable mining/resource
+     * dimensions where one quarry session can write tens of millions of rows that answer
+     * no investigative question. Empty by default, same reasoning as actor_blacklist.
+     */
+    public List<String> dimensionBlacklist = new ArrayList<>();
+
+    /**
+     * Dimensions in which only blocks broken by machines and explosions are dropped. This is what
+     * a quarry dimension wants: the millions of stone rows go, while placements, blocks broken by
+     * hand, containers and any broken block that held data (chests, machines) stay.
+     */
+    public List<String> dimensionBreakBlacklist = new ArrayList<>();
+
+    // volatile: writer/backup threads read this while /hk reload swaps it out.
+    private static volatile Config INSTANCE = new Config();
+    private static Path path;
+
+    public static Config get() { return INSTANCE; }
+
+    public static void load(MinecraftServer server) {
+        path = server.getDataDirectory().toPath().resolve("config").resolve("historykeeper.toml");
+        reload();
+    }
+
+    public static void reload() {
+        Config c = new Config();
+        try {
+            if (path == null) { INSTANCE = c; return; }
+            if (!Files.exists(path)) {
+                Files.createDirectories(path.getParent());
+                try (java.io.InputStream in = Config.class.getResourceAsStream("/historykeeper-default.toml")) {
+                    Files.copy(in, path);
+                }
+                INSTANCE = c;
+                return;
+            }
+            Map<String, String> kv = new HashMap<>();
+            for (String raw : Files.readAllLines(path)) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith("[")) continue;
+                int eq = line.indexOf('=');
+                if (eq < 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                int hash = v.indexOf(" #");
+                if (hash > 0) v = v.substring(0, hash).trim();
+                kv.put(k, unquote(v));
+            }
+            c.storageType = kv.getOrDefault("storage_type", c.storageType).toLowerCase(Locale.ROOT);
+            c.host = kv.getOrDefault("host", c.host);
+            c.port = intOf(kv, "port", c.port);
+            c.databaseName = kv.getOrDefault("database", c.databaseName);
+            c.user = kv.getOrDefault("user", c.user);
+            c.password = kv.getOrDefault("password", c.password);
+            c.tablePrefix = kv.getOrDefault("table_prefix", c.tablePrefix);
+            c.poolSize = intOf(kv, "pool_size", c.poolSize);
+            c.writerThreads = Math.max(1, intOf(kv, "writer_threads", c.writerThreads));
+            c.batchSize = clamp(intOf(kv, "batch_size", c.batchSize), 16, 10_000);
+            c.flushIntervalMs = clamp(intOf(kv, "flush_interval_ms", c.flushIntervalMs), 50, 60_000);
+            c.queueWarnSize = clamp(intOf(kv, "queue_limit", c.queueWarnSize), 1_000, 5_000_000);
+            c.explosionBlockLimit = intOf(kv, "explosion_block_limit", c.explosionBlockLimit);
+            c.purgeDays = intOf(kv, "purge_days", c.purgeDays);
+            c.inventoryBackupMinutes = intOf(kv, "inventory_backup_minutes", c.inventoryBackupMinutes);
+            c.chunkBackupMinutes = intOf(kv, "chunk_backup_minutes", c.chunkBackupMinutes);
+            c.chunkBackupRadius = intOf(kv, "chunk_backup_radius", c.chunkBackupRadius);
+            c.maxInventoryBackups = intOf(kv, "max_inventory_backups", c.maxInventoryBackups);
+
+            c.logBlockBreak = boolOf(kv, "log_block_break", c.logBlockBreak);
+            c.logBlockPlace = boolOf(kv, "log_block_place", c.logBlockPlace);
+            c.logInteractions = boolOf(kv, "log_interactions", c.logInteractions);
+            c.logContainers = boolOf(kv, "log_containers", c.logContainers);
+            c.logChat = boolOf(kv, "log_chat", c.logChat);
+            c.logCommands = boolOf(kv, "log_commands", c.logCommands);
+            c.logConsoleCommands = boolOf(kv, "log_console_commands", c.logConsoleCommands);
+            c.logSessions = boolOf(kv, "log_sessions", c.logSessions);
+            c.logItemPickups = boolOf(kv, "log_item_pickups", c.logItemPickups);
+            c.logItemDrops = boolOf(kv, "log_item_drops", c.logItemDrops);
+            c.logDimensions = boolOf(kv, "log_dimensions", c.logDimensions);
+            c.logGameMode = boolOf(kv, "log_game_mode", c.logGameMode);
+            c.logEntityDeath = boolOf(kv, "log_entity_death", c.logEntityDeath);
+            c.logEntityKills = boolOf(kv, "log_entity_kills", c.logEntityKills);
+            c.logExplosions = boolOf(kv, "log_explosions", c.logExplosions);
+            c.logFluids = boolOf(kv, "log_fluids", c.logFluids);
+            c.logFire = boolOf(kv, "log_fire", c.logFire);
+            c.logMobChanges = boolOf(kv, "log_mob_changes", c.logMobChanges);
+            c.logCommandChanges = boolOf(kv, "log_command_changes", c.logCommandChanges);
+
+            // command_blacklist is lowercased here because commandAllowed() substring-matches
+            // against an already-lowercased command; actor_blacklist keeps its original case
+            // because actorAllowed() uses equalsIgnoreCase.
+            List<String> cmdBl = listOf(kv, "command_blacklist");
+            if (cmdBl != null) {
+                cmdBl.replaceAll(s -> s.toLowerCase(Locale.ROOT));
+                c.commandBlacklist = cmdBl;
+            }
+            List<String> actorBl = listOf(kv, "actor_blacklist");
+            if (actorBl != null) c.actorBlacklist = actorBl;
+            List<String> dimBl = listOf(kv, "dimension_blacklist");
+            if (dimBl != null) c.dimensionBlacklist = dimBl;
+            List<String> breakBl = listOf(kv, "dimension_break_blacklist");
+            if (breakBl != null) c.dimensionBreakBlacklist = breakBl;
+        } catch (IOException e) {
+            HistoryKeeper.LOGGER.error("[HistoryKeeper] Could not read config, using defaults", e);
+        }
+        INSTANCE = c;
+    }
+
+    public boolean commandAllowed(String command) {
+        String lc = command.toLowerCase(Locale.ROOT);
+        for (String b : commandBlacklist) if (lc.contains(b)) return false;
+        return true;
+    }
+
+    /**
+     * Whole-name match, unlike {@link #commandAllowed} which is a substring test. A substring
+     * rule here would be actively dangerous: blacklisting "Fox" would silently stop logging
+     * "Foxy" too, and the loss would be invisible until someone needed the history.
+     */
+    public boolean actorAllowed(String actor) {
+        if (actor == null || actorBlacklist.isEmpty()) return true;
+        for (String b : actorBlacklist) if (b.equalsIgnoreCase(actor)) return false;
+        return true;
+    }
+
+    /** Whole-id match, case-insensitive, same reasoning as {@link #actorAllowed}. */
+    public boolean dimensionAllowed(String dimension) {
+        if (dimension == null || dimensionBlacklist.isEmpty()) return true;
+        for (String b : dimensionBlacklist) if (b.equalsIgnoreCase(dimension)) return false;
+        return true;
+    }
+
+    /** False where machine breaks are dropped, see {@link #dimensionBreakBlacklist}. */
+    public boolean breaksAllowed(String dimension) {
+        for (String b : dimensionBreakBlacklist) if (b.equalsIgnoreCase(dimension)) return false;
+        return true;
+    }
+
+    /**
+     * Parses `key = ["a", "b"]`. Returns null when the key is absent, so the default survives.
+     * Strips only the list's own enclosing brackets - a blanket replace("[","") would eat the
+     * brackets inside a value, and fake player names like "[JustDiresFakePlayer]" are exactly
+     * that shape, so they would silently never match. Values may not contain a comma.
+     */
+    private static List<String> listOf(Map<String, String> kv, String key) {
+        String raw = kv.get(key);
+        if (raw == null) return null;
+        raw = raw.trim();
+        if (raw.startsWith("[")) raw = raw.substring(1);
+        if (raw.endsWith("]")) raw = raw.substring(0, raw.length() - 1);
+        List<String> out = new ArrayList<>();
+        for (String s : raw.split(",")) {
+            String t = unquote(s.trim());
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private static String unquote(String v) {
+        if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'"))))
+            return v.substring(1, v.length() - 1);
+        return v;
+    }
+
+    private static int intOf(Map<String, String> kv, String k, int def) {
+        try { return kv.containsKey(k) ? Integer.parseInt(kv.get(k).trim()) : def; }
+        catch (NumberFormatException e) { return def; }
+    }
+
+    private static boolean boolOf(Map<String, String> kv, String k, boolean def) {
+        return kv.containsKey(k) ? Boolean.parseBoolean(kv.get(k).trim()) : def;
+    }
+
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+}

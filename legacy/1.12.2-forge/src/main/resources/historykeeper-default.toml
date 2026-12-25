@@ -1,0 +1,73 @@
+# HistoryKeeper configuration
+[storage]
+# sqlite (zero setup, file in world folder) or mysql (also works with MariaDB)
+storage_type = "sqlite"
+host = "localhost"
+port = 3306
+database = "historykeeper"
+user = "root"
+password = ""
+table_prefix = "hk_"
+pool_size = 6
+
+[performance]
+writer_threads = 1
+batch_size = 512
+flush_interval_ms = 1000
+# rows may queue up before new ones are dropped to protect memory
+queue_limit = 200000
+# explosions bigger than this are logged as a single summary row, -1 to log every block
+explosion_block_limit = 5000
+
+[retention]
+# delete rows older than this many days, 0 disables purging
+purge_days = 30
+# periodic player inventory snapshots, 0 disables
+inventory_backup_minutes = 10
+max_inventory_backups = 50
+# periodic chunk snapshots around online players, 0 disables (expensive)
+chunk_backup_minutes = 0
+chunk_backup_radius = 2
+
+[logging]
+log_block_break = true
+log_block_place = true
+log_interactions = true
+log_containers = true
+log_chat = true
+log_commands = true
+log_console_commands = true
+log_sessions = true
+log_item_pickups = true
+log_item_drops = true
+log_dimensions = true
+log_game_mode = true
+log_entity_death = true
+log_entity_kills = true
+log_explosions = true
+# lava and water: what they flow over, and every block a player's lava or water reaches
+log_fluids = true
+# blocks fire burns, and fire spreading from a fire or lava a player placed
+log_fire = true
+# blocks mobs break or change without an explosion (withers, dragons, endermen)
+log_mob_changes = true
+# blocks changed by commands such as /fill and /setblock
+log_command_changes = true
+command_blacklist = ["login", "register", "password", "changepassword"]
+# Actors never logged, matched on the whole name, case-insensitively. Automation
+# mods act through fake players that can produce orders of magnitude more block
+# activity than every real player combined, and none of it is grief. Empty by
+# default so nothing is dropped without being asked for. Common entries:
+#   ["[Minecraft]", "#lava", "#water", "#fire"]
+# Check /hk status - filtered counts what this rule discarded.
+actor_blacklist = []
+# Dimensions never logged, matched on the whole id, case-insensitively. Meant
+# for disposable mining/resource dimensions where quarries write millions of
+# rows with no investigative value, e.g.:
+#   ["lostcities:111"]
+# Filtered rows count into /hk status "filtered" like actor_blacklist.
+dimension_blacklist = []
+# Softer variant, usually the better one for quarry dimensions: drops only blocks
+# broken by quarries, other machines and explosions there. Placements, blocks broken
+# by hand, containers and broken chests or machines are still recorded.
+dimension_break_blacklist = []
