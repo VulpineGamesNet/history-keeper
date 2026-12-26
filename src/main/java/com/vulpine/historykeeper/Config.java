@@ -25,7 +25,10 @@ public final class Config {
     public int flushIntervalMs = 1000;
     public int queueWarnSize = 200_000;
     /** Explosions destroying more than this many blocks are logged as one summary row. -1 = no cap. */
-    public int explosionBlockLimit = 256;
+    public int explosionBlockLimit = 5000;
+    /** Blocks destroyed by explosions that can be logged at once, and how fast that fills up again. -1 = no cap. */
+    public int explosionBudget = 100_000;
+    public int explosionBudgetPerMinute = 5_000;
 
     public int purgeDays = 30;                    // 0 = never purge
     public int inventoryBackupMinutes = 10;       // 0 = disabled
@@ -55,6 +58,8 @@ public final class Config {
     /** Fire that spreads from what a player lit, and blocks any fire burns. */
     public boolean logFire = true;
     public boolean logMobChanges = true;
+    /** Blocks broken by machines that do not say so, such as Create's drills. */
+    public boolean logMachines = true;
     /** Blocks changed by commands such as /setblock and /fill. */
     public boolean logCommandChanges = true;
 
@@ -130,6 +135,8 @@ public final class Config {
             c.flushIntervalMs = clamp(intOf(kv, "flush_interval_ms", c.flushIntervalMs), 50, 60_000);
             c.queueWarnSize = clamp(intOf(kv, "queue_limit", c.queueWarnSize), 1_000, 5_000_000);
             c.explosionBlockLimit = intOf(kv, "explosion_block_limit", c.explosionBlockLimit);
+            c.explosionBudget = intOf(kv, "explosion_budget", c.explosionBudget);
+            c.explosionBudgetPerMinute = Math.max(0, intOf(kv, "explosion_budget_per_minute", c.explosionBudgetPerMinute));
             c.purgeDays = intOf(kv, "purge_days", c.purgeDays);
             c.inventoryBackupMinutes = intOf(kv, "inventory_backup_minutes", c.inventoryBackupMinutes);
             c.chunkBackupMinutes = intOf(kv, "chunk_backup_minutes", c.chunkBackupMinutes);
@@ -155,6 +162,7 @@ public final class Config {
             c.logFluids = boolOf(kv, "log_fluids", c.logFluids);
             c.logFire = boolOf(kv, "log_fire", c.logFire);
             c.logMobChanges = boolOf(kv, "log_mob_changes", c.logMobChanges);
+            c.logMachines = boolOf(kv, "log_machines", c.logMachines);
             c.logCommandChanges = boolOf(kv, "log_command_changes", c.logCommandChanges);
 
             // command_blacklist is lowercased here because commandAllowed() substring-matches
@@ -267,7 +275,11 @@ public final class Config {
             # rows may queue up before new ones are dropped to protect memory
             queue_limit = 200000
             # explosions bigger than this are logged as a single summary row, -1 to log every block
-            explosion_block_limit = 256
+            explosion_block_limit = 5000
+            # blocks destroyed by explosions and nukes that can be logged at once, and how many more
+            # every minute after that. What goes over gets a summary row too. -1 for no limit
+            explosion_budget = 100000
+            explosion_budget_per_minute = 5000
 
             [retention]
             # delete rows older than this many days, 0 disables purging
@@ -304,6 +316,8 @@ public final class Config {
             log_fire = true
             # blocks destroyed by mobs such as withers and endermen (creepers count as explosions)
             log_mob_changes = true
+            # blocks broken by machines and contraptions, under whoever placed them
+            log_machines = true
             # blocks changed by commands such as /setblock and /fill
             log_command_changes = true
             command_blacklist = ["login", "register", "password", "changepassword"]

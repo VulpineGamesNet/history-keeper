@@ -9,11 +9,19 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.AreaEffectCloud;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.LightningBolt;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.common.util.FakePlayer;
 
@@ -24,11 +32,10 @@ import java.util.Map;
  * Works out who is behind a block change. The game runs one thing at a time, so whatever is running
  * (a player's click, a command, a mob's turn, one fluid or fire block spreading) is noted here and
  * the changes made meanwhile belong to it. Fluids and fire are traced back through {@link #owner}
- * to whoever placed the first of them. Machines run without a cause, so their changes are left out
- * unless they announce them with an event. Server thread only.
+ * to whoever placed the first of them, and machines to whoever placed those. Server thread only.
  */
 public final class Causes {
-    public enum Kind { NONE, PLAYER, COMMAND, MOB, FLUID, FIRE }
+    public enum Kind { NONE, PLAYER, COMMAND, MOB, FLUID, FIRE, MACHINE }
 
     /** Farther than a player reaches, for felled trees and wands; closer than chunks generate. */
     private static final double PLAYER_RANGE = 64;
@@ -48,10 +55,36 @@ public final class Causes {
         if (!machines && !(p instanceof FakePlayer)) current = new Cause(Kind.PLAYER, p, null, null);
     }
 
-    /** Only what destroys blocks on its own account: contraptions, minecarts and the like are machines. */
+    /** What destroys blocks on its own account, or is a machine. */
     static void entity(Entity e) {
-        current = e instanceof Mob || e instanceof Projectile || e instanceof LightningBolt
-                ? new Cause(Kind.MOB, e, null, null) : NOBODY;
+        current = e instanceof Mob || e instanceof Projectile || e instanceof LightningBolt ? new Cause(Kind.MOB, e, null, null)
+                : vehicle(e) ? new Cause(Kind.MACHINE, e, null, null) : NOBODY;
+    }
+
+    /** Contraptions, minecarts, nukes: whatever is neither alive nor lying about. */
+    static boolean vehicle(Entity e) {
+        return !(e instanceof LivingEntity || e instanceof Projectile || e instanceof LightningBolt || e instanceof ItemEntity
+                || e instanceof ExperienceOrb || e instanceof FallingBlockEntity || e instanceof PrimedTnt
+                || e instanceof AreaEffectCloud || e instanceof Display);
+    }
+
+    /** One cause for all block entities; which one is running is only looked at when it changes something. */
+    private static final Cause BLOCK_ENTITY = new Cause(Kind.MACHINE, null, null, null);
+    /** Noted before it runs: one that removes itself no longer knows. */
+    private static BlockPos ticking;
+    private static BlockPos lastPos;
+    private static Actor lastActor;
+
+    /** Called for every block entity in every tick. */
+    public static void ticking(TickingBlockEntity be) { ticking = be.getPos(); }
+
+    /** The position of the block entity running now, or null. */
+    static BlockPos machinePos() { return current == BLOCK_ENTITY ? ticking : null; }
+
+    /** Things a block does at once when triggered, such as a dispenser. */
+    public static void block(Level level, BlockPos pos, Runnable body) {
+        if (!tracked(level)) { body.run(); return; }
+        run(new Cause(Kind.MACHINE, null, Actor.of(Machine.at(level, pos, level.getBlockState(pos))), pos.immutable()), body);
     }
 
     public static void clear() { current = NOBODY; }
@@ -85,7 +118,8 @@ public final class Causes {
     public static void blockEntities(Level level, Runnable body) {
         if (!tracked(level)) { body.run(); return; }
         machines = true;
-        try { run(NOBODY, body); } finally { machines = false; }
+        lastPos = null;
+        try { run(BLOCK_ENTITY, body); } finally { machines = false; ticking = null; }
     }
 
     private static boolean serverThread(net.minecraft.server.MinecraftServer s) { return s != null && s.isSameThread(); }
@@ -96,23 +130,45 @@ public final class Causes {
     static Kind at(Level level, BlockPos pos) {
         Cause c = current;
         if (c.entity == null) return c.kind;
+        if (c.kind == Kind.MACHINE) return c.entity.level() == level ? c.kind : Kind.NONE;
         double range = c.kind == Kind.PLAYER ? PLAYER_RANGE : MOB_RANGE;
         return c.entity.level() == level && c.entity.blockPosition().closerThan(pos, range) ? c.kind : Kind.NONE;
     }
 
-    /** For PLAYER, COMMAND and MOB. */
-    static Actor actor() {
-        if (current.actor == null) current = new Cause(current.kind, current.entity, Actor.of(current.entity), null);
+    /** For PLAYER, COMMAND, MOB and MACHINE. */
+    static Actor actor(Level level) {
+        if (current == BLOCK_ENTITY) {
+            if (ticking == null) return new Actor("#machine", null);
+            BlockPos pos = ticking;
+            if (!pos.equals(lastPos)) {
+                lastActor = Actor.of(Machine.at(level, pos, level.getBlockState(pos)));
+                lastPos = pos.immutable();
+            }
+            return lastActor;
+        }
+        if (current.actor == null) current = new Cause(current.kind, current.entity, machineName(current), null);
         return current.actor;
+    }
+
+    /** The machine that acts as this fake player, or null. */
+    static Machine behind(FakePlayer p) {
+        if (current.kind != Kind.MACHINE) return null;
+        if (current.entity == null) return actor(p.level()).machine();
+        return current.entity.level() == p.level() ? actor(p.level()).machine() : null;
+    }
+
+    private static Actor machineName(Cause c) {
+        Actor by = Actor.of(c.entity);
+        return c.kind == Kind.MACHINE && by.uuid() == null && by.machine() == null ? new Actor("#" + by.name(), null) : by;
     }
 
     /** Whoever placed the fluid or fire that is spreading right now, or null. */
     static Actor spreader(Level level) { return current.source == null ? null : owner(level, current.source); }
 
-    /** The player or command behind what happens right now near pos, or null. */
+    /** The player, command or machine behind what happens right now near pos, or null. */
     static Actor acting(Level level, BlockPos pos) {
         return switch (at(level, pos)) {
-            case PLAYER, COMMAND -> actor();
+            case PLAYER, COMMAND, MACHINE -> actor(level);
             case FLUID, FIRE -> spreader(level);
             default -> null;
         };
@@ -143,6 +199,8 @@ public final class Causes {
         final Long2ObjectOpenHashMap<byte[]> saved = new Long2ObjectOpenHashMap<>();
         /** Already logged, with the state that was logged: a placement is reported by an event and by the change. */
         final Long2ObjectOpenHashMap<BlockState> logged = new Long2ObjectOpenHashMap<>();
+        /** Blocks machines broke. Many in one tick is a blast and counts as one. */
+        int machineBroke;
 
         Removal removedBeside(BlockPos pos) {
             if (removed.isEmpty()) return null;
@@ -207,6 +265,9 @@ public final class Causes {
     public static void reset() {
         TICKS.clear();
         OWNED.clear();
+        lastPos = null; lastActor = null; ticking = null;
+        BlastBudget.reset();
+        Nukes.reset();
         clear();
     }
 

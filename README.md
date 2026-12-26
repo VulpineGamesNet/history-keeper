@@ -40,7 +40,7 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 |---|---|
 | `players` | uuid to name mapping, first/last seen |
 | `actions` | generic log: interactions, chat, commands, sessions, items, deaths |
-| `blocks` | block break/place/explode/flow/burn/mob with old and new state plus block-entity NBT |
+| `blocks` | block break/place/explode/flow/burn/mob/machine with old and new state plus block-entity NBT |
 | `container_tx` | items taken from / put into containers, diffed on close, and items moved by hoppers |
 | `inv_backups` | gzipped inventory and ender chest snapshots |
 | `chunk_backups` | gzipped chunk snapshots |
@@ -48,7 +48,7 @@ For MySQL/MariaDB, place the connector jar in the server's classpath (for exampl
 
 ## What is logged
 
-`block_break`, `block_place`, `explosions`, `fluids`, `fire`, `mob_changes`, `command_changes`, `interactions`, `containers`, `hoppers`, `chat`, `commands`,
+`block_break`, `block_place`, `explosions`, `fluids`, `fire`, `mob_changes`, `machines`, `command_changes`, `interactions`, `containers`, `hoppers`, `chat`, `commands`,
 `console_commands`, `sessions`, `item_pickups`, `item_drops`, `dimensions`, `entity_death`,
 `entity_kills`, `server_events`, plus admin actions such as opening someone's inventory.
 Each category can be toggled in the config, and commands can be filtered with `command_blacklist`
@@ -65,8 +65,8 @@ are recorded, not plants, leaves or natural flow.
 - A flow that repeats at the same place, such as in a cobblestone generator, is recorded three
   times per ten minutes.
 - Who owns a fluid or fire is kept in memory. What still spreads after a restart has no owner.
-- Machines that change blocks without telling other mods are not recorded, except for lava sources
-  that appear out of nowhere (`#lava`), such as from a dispenser.
+- What machines place without telling other mods is not recorded, except for lava and fire. What they
+  break is, see below.
 
 ### Filtering out fake players
 
@@ -105,6 +105,19 @@ broken block that held data.
 ```toml
 dimension_break_blacklist = ["allthemodium:mining"]
 ```
+
+### Machines and nukes
+
+Blocks broken by drills, contraptions and other machines are filed under whoever placed the machine,
+which is looked up in the block log. A contraption counts for whoever placed the block that started
+it, such as the mechanical piston. When nobody is known, for instance because the placement was
+purged, the name is the machine's, such as `#mechanical_drill`. Where a machine keeps breaking blocks
+at the same position, only the first three are recorded until it has stopped there for ten minutes,
+so farms and generators do not fill the database.
+
+TNT stays with whoever placed it when pistons move it, and belongs to the dispenser's owner when it
+comes out of one. The explosions of Draconic Evolution's reactor and Industrial Foregoing's Infinity
+Nuke, which other mods are not told about, are recorded as well.
 
 ### Hoppers
 
@@ -212,8 +225,10 @@ The mod is designed for databases that grow into tens of gigabytes.
   per tick, so the server keeps ticking instead of hitting the watchdog.
 - **Palette chunk snapshots.** Chunks store a block-state palette plus an index array
   rather than one NBT tag per block, which is dramatically smaller and faster.
-- **Explosion summaries.** Blasts above `explosion_block_limit` (default 256) are
-  logged as one summary row instead of thousands of individual rows.
+- **Explosion summaries.** Blasts above `explosion_block_limit` (default 5000) are
+  logged as one summary row instead of thousands of individual rows. All blasts and nukes together
+  can log `explosion_budget` blocks (100000) at once and `explosion_budget_per_minute` (5000) more
+  every minute, so a machine that sets off TNT all day does not fill the database.
 - **Backpressure.** Rows queue up to `queue_limit`, after which new ones are dropped
   and counted, visible as `dropped` in `/hk status`.
 - **SQLite tuning.** WAL with a 16MB autocheckpoint, a 64MB page cache, and a 256MB

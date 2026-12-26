@@ -112,6 +112,16 @@ public final class PlayerIndex {
                 : server.getProfileCache().get(uuid).map(com.mojang.authlib.GameProfile::getName).orElse(null);
     }
 
+    /** Whether someone with this uuid has been on the server. */
+    static boolean known(UUID uuid) { return net.neoforged.neoforge.common.UsernameCache.containsUUID(uuid); }
+
+    /** A name for someone who acts under a blank one, or the uuid. Never touches the database. */
+    static String anyName(UUID uuid) {
+        String name = net.neoforged.neoforge.common.UsernameCache.getLastKnownUsername(uuid);
+        if (name == null) name = cachedName(uuid);
+        return name == null || name.isBlank() ? uuid.toString() : name;
+    }
+
     public static String nameOf(UUID uuid) {
         var server = HistoryKeeper.server();
         if (server != null) {

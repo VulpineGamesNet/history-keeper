@@ -70,6 +70,7 @@ public class HistoryKeeper {
         if (writer != null) writer.shutdown();
         if (database != null) database.close();
         com.vulpine.historykeeper.log.Causes.reset();
+        com.vulpine.historykeeper.db.Placers.clear();
         com.vulpine.historykeeper.util.Ticker.clear();
         com.vulpine.historykeeper.backup.RollbackService.reset();
         database = null; writer = null; backups = null; server = null;

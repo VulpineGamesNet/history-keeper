@@ -28,7 +28,7 @@ public final class Dicts {
     // ---- fixed action mapping; append only, the numbers are in the database ----
 
     public static final int ACTION_UNKNOWN = 0;
-    private static final String[] ACTIONS = {"unknown", "break", "place", "explode", "flow", "burn", "mob"};
+    private static final String[] ACTIONS = {"unknown", "break", "place", "explode", "flow", "burn", "mob", "machine"};
 
     public static int actionId(String action) {
         for (int i = 1; i < ACTIONS.length; i++) if (ACTIONS[i].equals(action)) return i;

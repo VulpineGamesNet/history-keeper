@@ -2,6 +2,8 @@ package com.vulpine.historykeeper.db;
 
 import com.vulpine.historykeeper.Config;
 import com.vulpine.historykeeper.HistoryKeeper;
+import com.vulpine.historykeeper.log.Actor;
+import com.vulpine.historykeeper.log.Machine;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -15,8 +17,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Off-thread batched writer. Game threads only ever enqueue immutable rows.
  */
 public class LogWriter {
-    /** One pending row. Kind decides which table/statement it goes to. */
-    public record Row(Kind kind, Object[] values) { }
+    /** One pending row. Kind decides which table/statement it goes to. With a machine, its placer is the actor. */
+    public record Row(Kind kind, Object[] values, Machine machine) { }
 
     public enum Kind { ACTION, BLOCK, CONTAINER }
 
@@ -102,11 +104,16 @@ public class LogWriter {
 
     public static void log(String category, String actor, String actorUuid, String dimension,
                            int x, int y, int z, String target, String detail) {
+        log(category, new Actor(actor, actorUuid), dimension, x, y, z, target, detail);
+    }
+
+    public static void log(String category, Actor by, String dimension, int x, int y, int z, String target, String detail) {
+        String actor = by.name(), actorUuid = by.uuid();
         LogWriter w = ready(actor, dimension);
         if (w == null) return;
         w.enqueue(new Row(Kind.ACTION, new Object[]{
                 System.currentTimeMillis(), category, actor, actorUuid, dimension, x, y, z, target, detail
-        }));
+        }, by.machine()));
     }
 
     /**
@@ -114,24 +121,24 @@ public class LogWriter {
      * dimension_break_blacklist dimensions only blocks that hold data (oldNbt is set: chests,
      * machines) are recorded.
      */
-    public static void logBulkBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
+    public static void logBulkBlock(Actor by, String dimension, int x, int y, int z,
                                     String action, String oldState, String newState, byte[] oldNbt) {
         if (oldNbt == null && !Config.get().breaksAllowed(dimension)) {
-            LogWriter w = ready(actor, dimension);
+            LogWriter w = ready(by.name(), dimension);
             if (w != null) w.filtered.incrementAndGet();
             return;
         }
-        logBlock(actor, actorUuid, dimension, x, y, z, action, oldState, newState, oldNbt);
+        logBlock(by, dimension, x, y, z, action, oldState, newState, oldNbt);
     }
 
-    public static void logBlock(String actor, String actorUuid, String dimension, int x, int y, int z,
+    public static void logBlock(Actor by, String dimension, int x, int y, int z,
                                 String action, String oldState, String newState, byte[] oldNbt) {
-        LogWriter w = ready(actor, dimension);
+        LogWriter w = ready(by.name(), dimension);
         if (w == null) return;
         w.enqueue(new Row(Kind.BLOCK, new Object[]{
-                System.currentTimeMillis(), actor, actorUuid, dimension, x, y, z,
+                System.currentTimeMillis(), by.name(), by.uuid(), dimension, x, y, z,
                 x >> 4, z >> 4, action, oldState, newState, oldNbt
-        }));
+        }, by.machine()));
     }
 
     public static void logContainer(String actor, String actorUuid, String dimension, int x, int y, int z,
@@ -145,7 +152,7 @@ public class LogWriter {
         if (w == null) return;
         w.enqueue(new Row(Kind.CONTAINER, new Object[]{
                 ts, actor, actorUuid, dimension, x, y, z, item, amount, container
-        }));
+        }, null));
     }
 
     // ---- worker ----
@@ -223,6 +230,14 @@ public class LogWriter {
                 int a = 0, b = 0, x = 0;
                 for (Row r : batch) {
                     Object[] v = r.values();
+                    if (r.machine() != null) {
+                        Placers.Placer p = Placers.of(db, c, r.machine());
+                        if (p != null) {
+                            int at = r.kind() == Kind.BLOCK ? 1 : 2;
+                            v[at] = p.name();
+                            v[at + 1] = p.uuid();
+                        }
+                    }
                     if (r.kind() == Kind.BLOCK) {
                         // rows are enqueued with raw strings so the game thread stays cheap;
                         // dictionary ids are resolved here, where cache misses may hit the DB

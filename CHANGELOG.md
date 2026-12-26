@@ -22,6 +22,21 @@
 - `/hk rollback area ... at <x> <z> [dimension]` for the console.
 - Large rollbacks really are spread over ticks now. They used to run in one go.
 - SQLite is written by one thread, which ends the "database is locked" warnings.
+- Blocks broken by machines that do not announce it are recorded, such as by Create's drills, fixed
+  or on a moving contraption. They are filed under whoever placed the machine, also when that was
+  before the last restart; when nobody is known, under the machine, such as `#mechanical_drill`.
+  New `log_machines`.
+- Machines that break blocks under a made-up player of their own are filed under whoever placed
+  them too.
+- Draconic Evolution's reactor explosion and Industrial Foregoing's Infinity Nuke are recorded block
+  by block. They bypass normal explosions and left no trace before.
+- TNT keeps its owner when pistons move it, when a dispenser drops it, and when it was placed before
+  a restart. So do lava and fire out of a dispenser.
+- Spells from Ars Nouveau's turrets and runes are filed under their owner instead of a blank name.
+- `explosion_block_limit` is 5000 instead of 256. A config that sets it keeps its own value.
+- New `explosion_budget` and `explosion_budget_per_minute`: at most 100000 blocks destroyed by blasts
+  are recorded in one go, and 5000 more every minute. What goes over gets a single line.
+- Chests and other blocks that hold data are recorded in blasts of any size, while the budget lasts.
 
 ## 1.3.0
 
