@@ -115,7 +115,8 @@ public class EventListeners {
     @SubscribeEvent
     public void onJoinWorld(EntityJoinWorldEvent event) {
         Entity e = event.getEntity();
-        if (e.world.isRemote || e.ticksExisted > 0) return;
+        if (e.world.isRemote || e.ticksExisted > 0 || !(e instanceof EntityTNTPrimed || e instanceof EntityWither)
+                || !Causes.onServerThread()) return;
         if (e instanceof EntityTNTPrimed) {
             if (Actor.owner(e, 0) != null) return;
             BlockPos pos = new BlockPos(e);

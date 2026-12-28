@@ -4,6 +4,7 @@ plugins {
 	`java-library`
 	id("com.gtnewhorizons.retrofuturagradle") version "1.4.9"
 	id("com.gradleup.shadow") version "8.3.9"
+	id("me.modmuss50.mod-publish-plugin") version "2.1.1"
 }
 
 val modId = property("mod_id") as String
@@ -80,4 +81,37 @@ tasks.named<com.gtnewhorizons.retrofuturagradle.mcp.ReobfuscatedJar>("reobfJar")
 
 tasks.jar {
 	archiveClassifier.set("dev")
+}
+
+// Publishing to CurseForge, with the same PUB_* variables and rules as the build at the repository
+// root: a dry run unless PUB_MODS_ENABLE=true and PUB_DRY_RUN is not true.
+fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+fun envTrue(name: String) = env(name).equals("true", ignoreCase = true)
+
+/** The newest release's notes: the first "## " section, without its heading. */
+fun latestChangelogSection(changelog: String): String =
+	changelog.lines().dropWhile { !it.startsWith("## ") }.drop(1).takeWhile { !it.startsWith("## ") }.joinToString("\n").trim()
+
+publishMods {
+	dryRun.set(envTrue("PUB_DRY_RUN") || !envTrue("PUB_MODS_ENABLE"))
+
+	file.set(tasks.named<com.gtnewhorizons.retrofuturagradle.mcp.ReobfuscatedJar>("reobfJar").flatMap { it.archiveFile })
+	additionalFiles.from(tasks.named<Jar>("sourcesJar").flatMap { it.archiveFile })
+	type.set(STABLE)
+	version.set(project.version.toString())
+	displayName.set("${property("mod_name")} $modVersion Forge $mcVersion")
+	changelog.set(providers.fileContents(layout.projectDirectory.file("CHANGELOG.md")).asText.map(::latestChangelogSection))
+	modLoaders.add("forge")
+
+	env("PUB_CURSEFORGE_PROJECT_ID")?.let { id ->
+		curseforge {
+			projectId.set(id)
+			accessToken.set(env("PUB_CURSEFORGE_TOKEN"))
+			minecraftVersions.add(mcVersion)
+			javaVersions.add(JavaVersion.VERSION_1_8)
+			// Server side only, as for the NeoForge build.
+			client.set(false)
+			server.set(true)
+		}
+	}
 }
