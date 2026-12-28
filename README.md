@@ -201,6 +201,9 @@ Editing an offline player's inventory writes their `.dat` file directly and keep
 3. The release workflow checks that the tag and changelog match, builds, and uploads the jar to
    CurseForge (marked server-only, NeoForge, Java 21).
 
+The Forge 1.12.2 build has its own version and changelog in `legacy/1.12.2-forge`; push a tag such as
+`forge-1.12.2/v1.3.0` to release it.
+
 Publishing is configured through repository variables `PUB_CURSEFORGE_PROJECT_ID`,
 `PUB_MODS_ENABLE=true` and `PUB_DRY_RUN=false`, and the secret `PUB_CURSEFORGE_TOKEN`. Without
 them `publishMods` is a dry run.

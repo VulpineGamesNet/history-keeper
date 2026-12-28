@@ -1,15 +1,17 @@
 <h1>History Keeper</h1>
-<p><strong>Find out who did what on your server, and undo it.</strong> History Keeper logs player actions to an SQL database, and staff can look them up, roll them back and inspect inventories, all from chat. Server-side only: players join with an unmodded client. For NeoForge 1.21.1.</p>
+<p><strong>Find out who did what on your server, and undo it.</strong> History Keeper logs player actions to an SQL database, and staff can look them up, roll them back and inspect inventories, all from chat. Server-side only: players join with an unmodded client. For NeoForge 1.21.1, and Forge 1.12.2 (made for RLCraft).</p>
 <h2>Features</h2>
 <ul>
 <li><strong>Logs what matters</strong>: block breaks and placements, explosions, container transactions, items moved by hoppers, interactions, chat, commands, logins, item pickups and drops, dimension changes, deaths and kills. Each category can be turned off.</li>
+<li><strong>Finds the player behind the damage</strong>: spreading lava, water and fire, TNT, withers and other mobs are filed under whoever set them off. On 1.21.1 that includes machines such as Create's drills, TNT moved by pistons or fired from dispensers, Ars Nouveau turrets, Draconic Evolution's reactor and Industrial Foregoing's Infinity Nuke.</li>
 <li><strong>Inspector</strong>: run <code>/hk inspect</code>, then break or right-click a block to see its history. Look up a block or a player with clickable pages, and export any history to CSV.</li>
 <li><strong>Rollbacks</strong>: revert an area to how it was a given number of seconds ago, for everyone or for one player. Restore chunk snapshots or player inventories, and undo a rollback.</li>
-<li><strong>Inventories</strong>: open and edit any player's inventory or ender chest, even offline, and see their Curios slots. Inventory backups are taken every 10 minutes by default.</li>
+<li><strong>Inventories</strong>: open and edit any player's inventory or ender chest, even offline, and see their Curios slots (Baubles on 1.12.2). Inventory backups are taken every 10 minutes by default.</li>
 <li><strong>Built for big modded servers</strong>: logging never slows the server tick, and lookups stay fast past 20GB. Fake players can be filtered out, and in quarry dimensions you can skip only what machines break while still logging placements, containers and blocks broken by hand.</li>
 </ul>
 <h2>Zero configuration</h2>
-<p>Drop the jar into the server's <code>mods/</code> folder. History is stored in an SQLite database at <code>historykeeper/history.db</code>, and <code>config/historykeeper.toml</code> is created with defaults. For MySQL or MariaDB, put the connector jar on the server's classpath and set <code>storage_type = "mysql"</code>.</p>
+<p>Drop the jar into the server's <code>mods/</code> folder. History is stored in an SQLite database at <code>historykeeper/history.db</code>, and <code>config/historykeeper.toml</code> is created with defaults. For MySQL or MariaDB, set <code>storage_type = "mysql"</code>; on 1.21.1, also put the connector jar on the server's classpath.</p>
+<p>The Forge 1.12.2 version has no hopper logging.</p>
 <h2>Commands</h2>
 <p>All commands need permission level 2. Aliases: <code>/hk</code>, <code>/historykeeper</code>, <code>/hkeeper</code>.</p>
 <table>
