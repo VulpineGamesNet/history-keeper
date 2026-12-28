@@ -1,5 +1,11 @@
 # Changelog of the Forge 1.12.2 build
 
+## 1.3.1
+
+- Blocks changed by remote console (RCON) commands such as `/setblock` and `/fill` are recorded, under
+  `Rcon`. They were missing.
+- A remote command that ran while a mob or player changed blocks could make those changes go unrecorded.
+
 ## 1.3.0
 
 First release for Minecraft 1.12.2, made for RLCraft. Server side only: players join without it.

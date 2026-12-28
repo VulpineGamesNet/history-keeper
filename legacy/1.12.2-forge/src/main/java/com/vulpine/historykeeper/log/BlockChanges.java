@@ -69,13 +69,23 @@ final class BlockChanges implements IWorldEventListener {
         if (old == now || old == null || now == null) return;
         Block from = old.getBlock(), to = now.getBlock();
         if (from == to || SAME.getOrDefault(from, from) == SAME.getOrDefault(to, to)) return;
-        if (!HistoryKeeper.active() || Worldgen.running() || RollbackService.applying()) return;
-        if (!HistoryKeeper.server().isCallingFromMinecraftThread()) return;
+        if (!HistoryKeeper.active() || Worldgen.running()) return;
+        boolean remote = !Causes.onServerThread();
+        if (!remote && RollbackService.applying()) return;
         try {
-            changed(world, pos, old, now);
+            if (remote) byRemote(world, pos, old, now); else changed(world, pos, old, now);
         } catch (RuntimeException | LinkageError e) {
             HistoryKeeper.swallow("logging a block change at " + pos, e);
         }
+    }
+
+    /** A change by an RCON command, on its own thread: nothing here may touch what the server thread keeps. */
+    private void byRemote(World world, BlockPos pos, IBlockState old, IBlockState now) {
+        Causes.Remote r = Causes.remote();
+        if (r == null || !Config.get().logCommandChanges) return;
+        boolean toAir = now.getMaterial() == Material.AIR;
+        LogWriter.logBlock(r.actor.name, r.actor.uuid, dim, pos.getX(), pos.getY(), pos.getZ(), toAir ? "break" : "place",
+                BlockUtil.serialize(old), toAir ? null : BlockUtil.serialize(now), r.doomed.remove(pos.toLong()));
     }
 
     private void changed(World world, BlockPos pos, IBlockState old, IBlockState now) {
@@ -242,10 +252,15 @@ final class BlockChanges implements IWorldEventListener {
      */
     @Override
     public void playEvent(EntityPlayer player, int type, BlockPos pos, int data) {
-        if (type != BREAK_EFFECT || !HistoryKeeper.active() || RollbackService.applying()
-                || !HistoryKeeper.server().isCallingFromMinecraftThread()) return;
+        if (type != BREAK_EFFECT || !HistoryKeeper.active()) return;
         try {
-            Causes.saveDoomed(world, pos);
+            if (!Causes.onServerThread()) {
+                Causes.Remote r = Causes.remote();
+                byte[] nbt = r == null ? null : BlockUtil.tileNbt(world, pos);
+                if (nbt != null) r.doomed.put(pos.toLong(), nbt);
+            } else if (!RollbackService.applying()) {
+                Causes.saveDoomed(world, pos);
+            }
         } catch (RuntimeException | LinkageError e) {
             HistoryKeeper.swallow("reading the block at " + pos, e);
         }

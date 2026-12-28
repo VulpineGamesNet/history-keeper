@@ -1,5 +1,6 @@
 package com.vulpine.historykeeper.log;
 
+import com.vulpine.historykeeper.HistoryKeeper;
 import com.vulpine.historykeeper.util.BlockUtil;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -10,6 +11,7 @@ import net.minecraft.command.CommandHandler;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
@@ -48,7 +50,10 @@ public final class Causes {
     static void projectile(Entity e) {
         kind = Kind.MOB; entity = e; actor = null;
     }
-    static void command(Actor by) { kind = Kind.COMMAND; entity = null; actor = by; }
+    static void command(Actor by) {
+        if (onServerThread()) { kind = Kind.COMMAND; entity = null; actor = by; }
+        else { REMOTE.set(new Remote(by)); Worldgen.reset(); }
+    }
     static void clear() { kind = Kind.NONE; entity = null; actor = null; }
 
     /**
@@ -63,6 +68,34 @@ public final class Causes {
         }
     }
     private static final Callers CALLERS = new Callers();
+
+    // ---------- remote console ----------
+
+    /**
+     * Minecraft 1.12.2 runs RCON commands on a thread of their own, while the game goes on. They must
+     * not touch the cause above, which belongs to what the server thread is doing.
+     */
+    static final class Remote {
+        final Actor actor;
+        /** What blocks held that the command is about to destroy. */
+        final Long2ObjectOpenHashMap<byte[]> doomed = new Long2ObjectOpenHashMap<>();
+        Remote(Actor actor) { this.actor = actor; }
+    }
+
+    private static final ThreadLocal<Remote> REMOTE = new ThreadLocal<>();
+
+    static boolean onServerThread() {
+        MinecraftServer s = HistoryKeeper.server();
+        return s != null && s.isCallingFromMinecraftThread();
+    }
+
+    /** The remote command running on this thread, or null. Not for the server thread. */
+    static Remote remote() {
+        Remote r = REMOTE.get();
+        if (r == null || CALLERS.inCommand()) return r;
+        REMOTE.remove();
+        return null;
+    }
 
     /** The cause that applies to a change at pos. */
     static Kind at(World world, BlockPos pos) {
